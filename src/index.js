@@ -219,12 +219,13 @@ async function botHandle(env) {
   return botHandles.get(env.BOT_TOKEN);
 }
 // info = مشخصات سرویس برای کارت تصویری؛ نبود یا ساختنش نشد، همون QR ساده میره
-async function sendQrPhoto(env, chatId, link, caption, extra = {}, info = null) {
+async function sendQrPhoto(env, chatId, link, caption, extra = {}, info = null, cardOnly = false) {
   try {
     const cfg = await loadUiCfg(env);
     if (cfg.qr_enabled === false) return null;
     let png = null;
     if (info) png = await serviceCard({ ...info, link: String(link), handle: await botHandle(env), color: await getSetting(env, "theme_color", "") }).catch((e) => (console.error("card", e?.message || e), null));
+    if (!png && cardOnly) return null;
     png ||= qrPng(String(link));
     let markup = extra.reply_markup ? styleMarkup(extra.reply_markup, cfg) : undefined;
     if (markup && env.NO_BUTTON_STYLE === "1") markup = stripStyle(markup);
@@ -256,8 +257,26 @@ const sendPhoto = (env, chatId, photo, caption, extra = {}) =>
   tgCall(env, "sendPhoto", { chat_id: chatId, photo, caption, parse_mode: "HTML", ...extra });
 const answerCallback = (env, id, text, showAlert = false) =>
   id === "deeplink" ? Promise.resolve({ ok: true }) : tgCall(env, "answerCallbackQuery", { callback_query_id: id, text, show_alert: showAlert });
-const editMessageText = (env, chatId, messageId, text, extra = {}) =>
-  tgCall(env, "editMessageText", { chat_id: chatId, message_id: messageId, text, parse_mode: "HTML", ...extra });
+async function editMessageText(env, chatId, messageId, text, extra = {}) {
+  const r = await tgCall(env, "editMessageText", { chat_id: chatId, message_id: messageId, text, parse_mode: "HTML", ...extra });
+  // پیامِ کارت‌دار (عکس) متن قابل ویرایش نداره: پاک میشه و پیام متنی جاش میاد
+  if (!r.ok && /no text in the message/i.test(r.description || "")) {
+    await tgCall(env, "deleteMessage", { chat_id: chatId, message_id: messageId });
+    return sendMessage(env, chatId, text, extra);
+  }
+  return r;
+}
+// صفحه‌ی جزئیات سرویس: اگه بشه، کارت تصویری با همون متن و دکمه‌ها؛ وگرنه همون متن
+async function showServiceView(env, chatId, msgId, v) {
+  if (v.card && v.text.replace(/<[^>]+>/g, "").length <= 1024) {
+    const r = await sendQrPhoto(env, chatId, v.card.link, v.text, { reply_markup: v.reply_markup }, v.card, true);
+    if (r?.ok) {
+      if (msgId) await tgCall(env, "deleteMessage", { chat_id: chatId, message_id: msgId });
+      return r;
+    }
+  }
+  return showStep(env, chatId, msgId, v.text, v.reply_markup ? { reply_markup: v.reply_markup } : {});
+}
 // نمایش مرحله‌ی بعد: اگه msgId داریم همون پیام قبلی ویرایش میشه (نه پیام جدید)؛
 // اگه ویرایش ممکن نبود، پیام قبلی پاک و پیام جدید فرستاده میشه
 async function showStep(env, chatId, msgId, text, extra = {}) {
@@ -1987,7 +2006,7 @@ async function performTransfer(env, cfg, fromId, kind, id, toId) {
 // صفحه‌ی جزئیات سرویس. خروجی: {text, reply_markup} یا {error}
 async function buildServiceDetail(env, userId, cfg, kind, id) {
   const names = await loadSvcNames(env, userId);
-  let title, productLine = "", usage = null, usageErr = false, link = null, isSub = true, renewCb = null, canTransfer = false;
+  let title, cardName = "", productLine = "", usage = null, usageErr = false, link = null, isSub = true, renewCb = null, canTransfer = false;
   if (kind === "o") {
     const o = await env.DB.prepare(
       `SELECT o.*, p.name as pname FROM orders o LEFT JOIN products p ON p.id=o.product_id
@@ -1995,6 +2014,7 @@ async function buildServiceDetail(env, userId, cfg, kind, id) {
     ).bind(id, userId).first();
     if (!o) return { error: "این سرویس پیدا نشد." };
     title = names[`o:${id}`] || (o.panel_id && o.panel_username ? o.panel_username : `${o.pname || "سرویس"} #${id}`);
+    cardName = o.panel_username || ""; // روی کارت یوزرنیم واقعی میاد (فونت کارت لاتینه)
     canTransfer = !!o.amount; // سرویس رایگان (تست) قابل انتقال نیست
     productLine = `📦 محصول: ${escapeHtml(o.pname || "-")}`;
     link = o.config_text || null;
@@ -2013,6 +2033,7 @@ async function buildServiceDetail(env, userId, cfg, kind, id) {
     const ext = await loadExtForUser(env, cfg, userId, id);
     if (!ext) return { error: "این اشتراک پیدا نشد." };
     title = names[`e:${id}`] || ext.username;
+    cardName = ext.username;
     canTransfer = true;
     productLine = "🔎 اشتراک قبلی";
     renewCb = `xpl:${ext.id}`;
@@ -2027,6 +2048,7 @@ async function buildServiceDetail(env, userId, cfg, kind, id) {
       usageErr = true;
     }
   }
+  const card = usage && link && cfg.qr_enabled !== false && cardName ? { name: cardName, link, used: usage.used, total: usage.total, expire: usage.expire } : null;
   const lines = [`📛 <b>${escapeHtml(title)}</b>`, productLine];
   if (usage) lines.push("", ...usageLines(usage));
   else if (usageErr) lines.push("", "⚠️ دریافت مصرف از پنل ممکن نشد؛ کمی بعد دوباره امتحان کن.");
@@ -2042,7 +2064,7 @@ async function buildServiceDetail(env, userId, cfg, kind, id) {
   if (canTransfer && cfg.transfer_enabled !== false) rows.push([{ text: "🔁 انتقال سرویس به کاربر دیگه", callback_data: `sv:xf:${kind}:${id}` }]);
   rows.push([{ text: "✏️ تغییر نام نمایشی", callback_data: `sv:rn:${kind}:${id}` }]);
   rows.push([{ text: "🔙 برگشت به لیست", callback_data: "sv:l" }]);
-  return { text: lines.join("\n"), reply_markup: { inline_keyboard: rows } };
+  return { text: lines.join("\n"), reply_markup: { inline_keyboard: rows }, card };
 }
 
 // ---------- نام دلخواه کانفیگ ----------
@@ -2389,7 +2411,7 @@ async function handleUserStateInput(env, chatId, userId, text, st) {
     await stateSet(env, svcNameKey(userId, st.kind, st.id), name);
     await clearUserState(env, userId);
     const v2 = await buildServiceDetail(env, userId, cfgR, st.kind, st.id);
-    await showStep(env, chatId, st.mid || null, v2.text, { reply_markup: v2.reply_markup });
+    await showServiceView(env, chatId, st.mid || null, v2);
     return;
   }
   if (st.action === "config_name") {
@@ -3131,7 +3153,7 @@ async function handleCallback(env, cq) {
         return;
       }
       await answerCallback(env, cq.id, "");
-      await showStep(env, chatId, messageId, v.text, { reply_markup: v.reply_markup });
+      await showServiceView(env, chatId, messageId, v);
     };
     if (sub === "o" || sub === "e") {
       await clearUserState(env, userId);
