@@ -634,7 +634,7 @@ R("POST", "/api/vpnpanels/:id/test", async ({ env, params, I }) => {
 });
 
 // ---------- تنظیمات ----------
-const SIMPLE_KEYS = { bot_off_text: 500, card_number: 60, card_holder: 80, support_text: 3500, tutorial_text: 3500, bot_display_name: 80 };
+const SIMPLE_KEYS = { bot_off_text: 500, card_number: 60, card_holder: 80, support_text: 3500, tutorial_text: 3500, bot_display_name: 80, pay_title: 80, text_renames: 8000, theme_color: 7 };
 R("GET", "/api/settings", async ({ env, I }) => {
   const g = (k, d = "") => I.getSetting(env, k, d);
   const [ui, log, wheel] = await Promise.all([I.loadUiCfg(env), I.getLogCfg(env), I.getWheelPrizes(env)]);
@@ -653,6 +653,7 @@ R("GET", "/api/settings", async ({ env, I }) => {
     simple: {
       card_number: await g("card_number"), card_holder: await g("card_holder"), support_text: await g("support_text"),
       tutorial_text: await g("tutorial_text"), bot_display_name: await g("bot_display_name", "ربات فروش کانفیگ"),
+      theme_color: await g("theme_color", "#8c3ef0"), pay_title: await g("pay_title"), text_renames: await g("text_renames"),
       referral_percent: await g("referral_percent", "10"), bot_off_text: await g("bot_off_text"),
     },
     wheel,

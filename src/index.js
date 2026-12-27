@@ -9,6 +9,9 @@
  */
 
 import { createPayment, handlePay, payEnabled, topupLimits, applyPaySettings } from "./pay.js";
+import { parseRenames, renamePayload, renameText, unrenameText } from "./rename.js";
+import { serviceCard } from "./card.js";
+import { THEMES, themePage } from "./theme.js";
 import { PANEL_TYPES, hydratePanel, randomId, isIpHost, customPort, panelCreateUser, panelUsage, panelRenew, panelTest, panelFindUser, panelRenewExisting, ownsSubscription, clearPanelCache } from "./panels.js";
 import { qrPng } from "./qr.js";
 import { getSettingCached, setSettingCached } from "./web/optimizer.js";
@@ -144,7 +147,23 @@ function styleMarkup(markup, cfg) {
 }
 const stripStyle = (markup) => JSON.parse(JSON.stringify(markup, (k, v) => (k === "style" ? undefined : v)));
 
+// صفحه‌ی درگاه و مینی‌اپ؛ فقط عبارت‌های فارسی یا چندکلمه‌ای تا کد صفحه خراب نشه
+async function renamePage(env, res) {
+  if (!(res.headers.get("content-type") || "").includes("text/html")) return res;
+  const pairs = (await loadRenames(env)).filter(([a]) => /[^\x00-\x7f]|\s/.test(a));
+  const clean = (v) => v.replace(/[<>"'`\\]/g, "").trim();
+  const brand = clean(await getSetting(env, "bot_display_name", ""));
+  const title = clean(await getSetting(env, "pay_title", "")) || (brand ? `درگاه پرداخت ${brand}` : "درگاه پرداخت");
+  let html = renameText(await res.text(), pairs).replaceAll("__PAY_TITLE__", () => title);
+  if (html.includes("brand-dot")) html = themePage(html, await getSetting(env, "theme_color", "")); // فقط صفحه‌ی درگاه
+  const headers = new Headers(res.headers);
+  headers.delete("content-length");
+  return new Response(html, { status: res.status, headers });
+}
+const loadRenames = async (env) => parseRenames(await getSetting(env, "text_renames", "").catch(() => ""));
+
 async function rawCall(env, method, payload) {
+  payload = renamePayload(payload, await loadRenames(env));
   const res = await fetch(`${TG(env.BOT_TOKEN)}/${method}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -169,6 +188,7 @@ async function tgCall(env, method, payload) {
 }
 // آپلود فایل (برای QR): multipart/form-data
 async function tgUpload(env, method, fields, fileField, fileName, bytes) {
+  fields = renamePayload(fields, await loadRenames(env));
   const form = new FormData();
   for (const [k, v] of Object.entries(fields)) {
     if (v === undefined || v === null) continue;
@@ -179,11 +199,33 @@ async function tgUpload(env, method, fields, fileField, fileName, bytes) {
   return res.json();
 }
 // QR کد لینک رو (بدون هیچ سرویس بیرونی) می‌سازه و می‌فرسته؛ اگه خاموش یا ناموفق بود null/خطا برمی‌گردونه
-async function sendQrPhoto(env, chatId, link, caption, extra = {}) {
+// مصرف زنده برای کارت؛ اگه پنل جواب نداد کارت ساخته نمیشه (عدد اشتباه نشون نمیدیم)
+async function orderCardInfo(env, o) {
+  if (!o.panel_id || !o.panel_username) return null;
+  try {
+    const u = await panelUsage(await getPanel(env, o.panel_id), { username: o.panel_username, extra: safeJson(o.panel_extra) });
+    return { name: o.panel_username, used: u.used, total: u.total, expire: u.expire };
+  } catch {
+    return null;
+  }
+}
+const botHandles = new Map(); // آیدی ربات برای پایین کارت
+async function botHandle(env) {
+  if (!botHandles.has(env.BOT_TOKEN)) {
+    const me = await tgCall(env, "getMe", {}).catch(() => null);
+    if (!me?.result?.username) return "";
+    botHandles.set(env.BOT_TOKEN, `@${me.result.username}`);
+  }
+  return botHandles.get(env.BOT_TOKEN);
+}
+// info = مشخصات سرویس برای کارت تصویری؛ نبود یا ساختنش نشد، همون QR ساده میره
+async function sendQrPhoto(env, chatId, link, caption, extra = {}, info = null) {
   try {
     const cfg = await loadUiCfg(env);
     if (cfg.qr_enabled === false) return null;
-    const png = qrPng(String(link));
+    let png = null;
+    if (info) png = await serviceCard({ ...info, link: String(link), handle: await botHandle(env), color: await getSetting(env, "theme_color", "") }).catch((e) => (console.error("card", e?.message || e), null));
+    png ||= qrPng(String(link));
     let markup = extra.reply_markup ? styleMarkup(extra.reply_markup, cfg) : undefined;
     if (markup && env.NO_BUTTON_STYLE === "1") markup = stripStyle(markup);
     const fields = { chat_id: chatId, caption, parse_mode: "HTML", reply_markup: markup };
@@ -197,15 +239,15 @@ async function sendQrPhoto(env, chatId, link, caption, extra = {}) {
   }
 }
 // ارسال لینک اشتراک به‌همراه QR (کپشن عکس حداکثر ۱۰۲۴ کاراکتره؛ اگه بلندتر بود متن و QR جدا میرن)
-async function deliverLink(env, chatId, text, link, extra = {}) {
+async function deliverLink(env, chatId, text, link, extra = {}, info = null) {
   const cfg = await loadUiCfg(env);
   const qrOn = cfg.qr_enabled !== false;
   if (qrOn && text.length <= 1000) {
-    const r = await sendQrPhoto(env, chatId, link, text, extra);
+    const r = await sendQrPhoto(env, chatId, link, text, extra, info);
     if (r && r.ok) return;
   }
   await sendMessage(env, chatId, text, extra);
-  if (qrOn && text.length > 1000) await sendQrPhoto(env, chatId, link, "📲 QR کد اشتراک", {});
+  if (qrOn && text.length > 1000) await sendQrPhoto(env, chatId, link, "📲 QR کد اشتراک", {}, info);
 }
 
 const sendMessage = (env, chatId, text, extra = {}) =>
@@ -321,30 +363,27 @@ function mainMenuKeyboard(admin) {
   return { reply_markup: { keyboard: rows, resize_keyboard: true } };
 }
 
+const ADMIN_GROUPS = {
+  shop: ["🛍 فروشگاه", [["📦 محصولات", "products"], ["🔌 پنل‌های VPN", "panels"], ["🧾 رسیدها", "orders"], ["💳 شماره کارت", "cardset"]]],
+  users: ["👥 کاربران", [["👤 مدیریت کاربران", "users"], ["🔎 استعلام اشتراک", "sub"], ["📢 پیام همگانی", "broadcast"], ["🌍 کانال اجباری", "channels"], ["🤝 پورسانت معرف", "refset"], ["🎰 گردونه", "wheelset"]]],
+  look: ["🎨 ظاهر و متن‌ها", [["🌈 رنگ اصلی", "theme"], ["🔘 دکمه‌ها", "ui"], ["👋 خوش‌آمدگویی", "welcome"], ["📜 قوانین", "rules"], ["☎️ پشتیبانی و آموزش", "texts"]]],
+  system: ["⚙️ سیستم", [["📊 آمار", "stats"], ["💾 بکاپ", "backup"], ["📣 گروه گزارش", "log"]]],
+};
+const twoColumns = (items) => items.reduce((rows, b, i) => (i % 2 ? rows[rows.length - 1].push(b) : rows.push([b]), rows), []);
+
 function adminMainMenu() {
-  return {
-    reply_markup: {
-      inline_keyboard: [
-        [{ text: "🛒 مدیریت محصولات", callback_data: "adm:products" }],
-        [{ text: "🔌 مدیریت پنل‌ها", callback_data: "adm:panels" }],
-        [{ text: "🧾 رسیدهای در انتظار", callback_data: "adm:orders" }],
-        [{ text: "💳 تنظیم شماره کارت", callback_data: "adm:cardset" }],
-        [{ text: "🤝 درصد کمیسیون زیرمجموعه", callback_data: "adm:refset" }],
-        [{ text: "🎰 تنظیم جوایز گردونه", callback_data: "adm:wheelset" }],
-        [{ text: "☎️ متن پشتیبانی/آموزش", callback_data: "adm:texts" }],
-        [{ text: "🌍 کانال‌های اجباری", callback_data: "adm:channels" }],
-        [{ text: "👥 مدیریت کاربران", callback_data: "adm:users" }],
-        [{ text: "🔎 اشتراک قبلی و QR", callback_data: "adm:sub" }],
-        [{ text: "📜 قوانین", callback_data: "adm:rules" }],
-        [{ text: "👋 متن خوشامدگویی", callback_data: "adm:welcome" }],
-        [{ text: "🎨 شخصی‌سازی دکمه‌ها", callback_data: "adm:ui" }],
-        [{ text: "💾 بکاپ دیتابیس (همین حالا)", callback_data: "adm:backup" }],
-        [{ text: "📣 گروه گزارش", callback_data: "adm:log" }],
-        [{ text: "📊 آمار", callback_data: "adm:stats" }],
-        [{ text: "📢 پیام همگانی", callback_data: "adm:broadcast" }],
-      ],
-    },
-  };
+  const groups = Object.entries(ADMIN_GROUPS).map(([k, [label]]) => ({ text: label, callback_data: `adm:g:${k}` }));
+  return { reply_markup: { inline_keyboard: [...twoColumns(groups), [{ text: "🧾 رسیدهای در انتظار", callback_data: "adm:orders", style: "success" }]] } };
+}
+
+async function adminHomeText(env) {
+  const one = async (sql) => (await env.DB.prepare(sql).first().catch(() => null))?.n ?? 0;
+  const [users, pending, on] = await Promise.all([
+    one("SELECT COUNT(*) AS n FROM users"),
+    one("SELECT COUNT(*) AS n FROM orders WHERE status='pending'"),
+    getSetting(env, "bot_enabled", "1"),
+  ]);
+  return `🛠 <b>پنل مدیریت</b>\n\n${on !== "0" ? "🟢 ربات روشن است" : "🔴 ربات خاموش است"}\n👥 کاربران: <b>${users}</b>\n🧾 رسید در انتظار: <b>${pending}</b>\n\nیک بخش رو انتخاب کن:`;
 }
 
 // ---------- محصولات و کانفیگ ----------
@@ -875,7 +914,12 @@ async function sendServiceMessage(env, order, product, link, { renewed = false }
   lines.push("", isLink ? "🔗 لینک اشتراک (کپی کن و داخل برنامه Import کن):" : "🔑 کانفیگ شما:", `<code>${escapeHtml(link)}</code>`);
   const cfg = await loadUiCfg(env);
   const extra = cfg.menu.tutorial?.hidden ? {} : { reply_markup: { inline_keyboard: [[{ text: "📚 آموزش اتصال", callback_data: "tutorial" }]] } };
-  await deliverLink(env, order.user_id, lines.join("\n"), link, extra);
+  let info = null;
+  if (product?.panel_id && order.id) {
+    const row = await env.DB.prepare("SELECT panel_username FROM orders WHERE id=?").bind(order.id).first();
+    if (row?.panel_username) info = { name: row.panel_username, total: gb * 1024 ** 3, expire: days > 0 ? Math.floor(Date.now() / 1000) + days * 86400 : 0 };
+  }
+  await deliverLink(env, order.user_id, lines.join("\n"), link, extra, info);
 }
 
 // ---------- کمیسیون زیرمجموعه‌گیری ----------
@@ -1641,7 +1685,7 @@ async function handleMessage(env, message) {
 
   if (mk === "admin" || text === "/admin") {
     if (!isAdmin(env, userId)) return;
-    await sendMessage(env, chatId, "پنل مدیریت:", adminMainMenu());
+    await sendMessage(env, chatId, await adminHomeText(env), adminMainMenu());
     return;
   }
 
@@ -3203,14 +3247,14 @@ async function handleCallback(env, cq) {
     }
     if (kind === "o") {
       const o = await env.DB.prepare(
-        "SELECT o.config_text, p.name as pname FROM orders o LEFT JOIN products p ON p.id=o.product_id WHERE o.id=? AND o.user_id=? AND o.type='purchase' AND o.status='approved'"
+        "SELECT o.config_text, o.panel_username, o.panel_extra, p.panel_id, p.name as pname FROM orders o LEFT JOIN products p ON p.id=o.product_id WHERE o.id=? AND o.user_id=? AND o.type='purchase' AND o.status='approved'"
       ).bind(id, userId).first();
       if (!o || !o.config_text) {
         await answerCallback(env, cq.id, "این سرویس پیدا نشد.", true);
         return;
       }
       await answerCallback(env, cq.id, "");
-      const r = await sendQrPhoto(env, chatId, o.config_text, `📲 QR کد «${escapeHtml(o.pname || "-")}»`);
+      const r = await sendQrPhoto(env, chatId, o.config_text, `📲 QR کد «${escapeHtml(o.pname || "-")}»`, {}, await orderCardInfo(env, o));
       if (!r || !r.ok) await sendMessage(env, chatId, "ساخت QR ممکن نشد؛ لینک رو دستی کپی کن.");
       return;
     }
@@ -3231,7 +3275,7 @@ async function handleCallback(env, cq) {
       await sendMessage(env, chatId, "دریافت لینک از پنل ممکن نشد؛ کمی بعد دوباره امتحان کن.");
       return;
     }
-    const r = await sendQrPhoto(env, chatId, found.subUrl, `📲 QR کد «${escapeHtml(found.username)}»`);
+    const r = await sendQrPhoto(env, chatId, found.subUrl, `📲 QR کد «${escapeHtml(found.username)}»`, {}, { name: found.username, used: found.used, total: found.total, expire: found.expire });
     if (!r || !r.ok) await sendMessage(env, chatId, "ساخت QR ممکن نشد؛ لینک رو دستی کپی کن.");
     return;
   }
@@ -3519,7 +3563,25 @@ async function handleAdminCallback(env, cq, chatId, messageId, adminId, data) {
   const action = parts[1];
 
   if (action === "main") {
-    await editMessageText(env, chatId, messageId, "پنل مدیریت:", adminMainMenu());
+    await editMessageText(env, chatId, messageId, await adminHomeText(env), adminMainMenu());
+    return;
+  }
+
+  if (action === "g" && ADMIN_GROUPS[parts[2]]) {
+    const [label, items] = ADMIN_GROUPS[parts[2]];
+    const rows = twoColumns(items.map(([text, a]) => ({ text, callback_data: `adm:${a}` })));
+    rows.push([{ text: "🔙 برگشت", callback_data: "adm:main", style: "none" }]);
+    await editMessageText(env, chatId, messageId, `<b>${label}</b>`, { reply_markup: { inline_keyboard: rows } });
+    return;
+  }
+
+  if (action === "theme") {
+    const picked = THEMES[`#${parts[2]}`] ? `#${parts[2]}` : "";
+    if (picked) await setSetting(env, "theme_color", picked);
+    const now = picked || (await getSetting(env, "theme_color", "")) || "#8c3ef0";
+    const rows = twoColumns(Object.entries(THEMES).map(([hex, name]) => ({ text: `${hex === now ? "✅ " : ""}${name}`, callback_data: `adm:theme:${hex.slice(1)}` })));
+    rows.push([{ text: "🔙 برگشت", callback_data: "adm:g:look", style: "none" }]);
+    await editMessageText(env, chatId, messageId, `🌈 <b>رنگ اصلی</b>\n\nروی کارت سرویس و صفحه‌ی پرداخت اعمال میشه.\nرنگ فعلی: <code>${now}</code>\nرنگ دلخواه رو از پنل وب انتخاب کن.`, { reply_markup: { inline_keyboard: rows } });
     return;
   }
 
@@ -4595,6 +4657,7 @@ export default {
 
       try {
         if (update.message) {
+          if (update.message.text) update.message.text = unrenameText(update.message.text, await loadRenames(env));
           await handleMessage(env, update.message);
         } else if (update.callback_query) {
           await handleCallback(env, update.callback_query);
@@ -4619,10 +4682,10 @@ export default {
 
     // ---------- درگاه کارت‌به‌کارت خودکار (/sms و /pay) ----------
     const payResponse = await handlePay(request, env, payHooks(env));
-    if (payResponse) return payResponse;
+    if (payResponse) return renamePage(env, payResponse);
 
     // ---------- مینی‌اپ مشتری‌ها ----------
-    if (url.pathname === "/app" || url.pathname.startsWith("/app/")) return handleMiniApp(request, env, ctx, internals);
+    if (url.pathname === "/app" || url.pathname.startsWith("/app/")) return renamePage(env, await handleMiniApp(request, env, ctx, internals));
 
     // ---------- پنل وب ----------
     if (url.pathname === "/") return Response.redirect(`${url.origin}/panel`, 302);

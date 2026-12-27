@@ -382,3 +382,18 @@ export function qrPng(text, { ecc = "M", border = 4 } = {}) {
   writeChunk(out, off, "IEND", new Uint8Array(0));
   return out;
 }
+
+/** PNG رنگی ۸ بیتی از داده‌ی zlib‌شده (هر سطر با یک بایت فیلتر) */
+export function pngFromRgb(z, width, height) {
+  const ihdr = new Uint8Array(13);
+  put32(ihdr, 0, width);
+  put32(ihdr, 4, height);
+  ihdr[8] = 8;
+  ihdr[9] = 2; // RGB
+  const out = new Uint8Array(8 + (12 + 13) + (12 + z.length) + 12);
+  out.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+  let off = writeChunk(out, 8, "IHDR", ihdr);
+  off = writeChunk(out, off, "IDAT", z);
+  writeChunk(out, off, "IEND", new Uint8Array(0));
+  return out;
+}

@@ -60,18 +60,18 @@ const NOW=Date.now();
 async function demoApi(path){
   await sleep(path.startsWith("/service")?650:300);
   const q=new URLSearchParams(path.split("?")[1]||"");
-  if(path.startsWith("/bootstrap"))return{ok:true,registered:true,maintenance:{on:false},user:{id:123456789,name:"علی",username:"ali_demo",wallet:1250000,referrals:7,admin:false},app:{title:"تاتا وی‌پی‌ان",accent:document.documentElement.dataset.accent,banner:"🎁 تخفیف ویژه‌ی شب یلدا: ۲۰٪ روی همه‌ی پلن‌های سه‌ماهه",sections:{shop:true,wallet:true,referral:true,support:true}},bot:{username:"demo_bot",name:"تاتا"},percent:10,payment:{card_number:"6037-0000-0000-0000",card_holder:"تاتا وی‌پی‌ان"},refLink:"https://t.me/demo_bot?start=123456789",transferEnabled:true,
+  if(path.startsWith("/bootstrap"))return{ok:true,registered:true,maintenance:{on:false},user:{id:123456789,name:"علی",username:"ali_demo",wallet:1250000,referrals:7,admin:false},app:{title:"فروشگاه VPN",accent:document.documentElement.dataset.accent,banner:"🎁 تخفیف ویژه‌ی شب یلدا: ۲۰٪ روی همه‌ی پلن‌های سه‌ماهه",sections:{shop:true,wallet:true,referral:true,support:true}},bot:{username:"demo_bot",name:"فروشگاه VPN"},percent:10,payment:{card_number:"6037-0000-0000-0000",card_holder:"فروشگاه VPN"},refLink:"https://t.me/demo_bot?start=123456789",transferEnabled:true,
     services:[{kind:"o",id:1,title:"ali_premium",product:"پلن ۱۰۰ گیگ سه‌ماهه",live:true,renewable:true,free:false},{kind:"o",id:2,title:"دوستم‌ - ۵۰ گیگ",product:"پلن ۵۰ گیگ یک‌ماهه",live:true,renewable:true,free:false},{kind:"o",id:3,title:"کانفیگ ثابت ایران",product:"کانفیگ تانل",live:false,renewable:false,free:false},{kind:"e",id:4,title:"old_user_77",product:"اشتراک قبلی",live:true,renewable:true,free:false}],
     texts:{support:"📞 پشتیبانی: @support_demo\n⏰ ساعت پاسخگویی: ۹ تا ۲۱",tutorial:"1️⃣ برنامه‌ی <b>v2rayNG</b> (اندروید) یا <b>Streisand</b> (iOS) رو نصب کن.\n2️⃣ لینک اشتراک رو کپی کن و داخل برنامه Import بزن.\n3️⃣ روی دکمه‌ی اتصال بزن و لذت ببر 🚀"}};
   if(path.startsWith("/service/qr"))return null;
   if(path.startsWith("/service")){const id=+q.get("id"),m={1:{total:100*GB,used:38*GB,expire:(NOW+51*864e5)/1000},2:{total:50*GB,used:46.5*GB,expire:(NOW+2*864e5)/1000},4:{total:0,used:12*GB,expire:0}}[id];
     return{ok:true,kind:q.get("kind"),id,title:{1:"ali_premium",2:"دوستم‌ - ۵۰ گیگ",3:"کانفیگ ثابت ایران",4:"old_user_77"}[id],product:{1:"پلن ۱۰۰ گیگ سه‌ماهه",2:"پلن ۵۰ گیگ یک‌ماهه",3:"کانفیگ تانل",4:"اشتراک قبلی"}[id],free:false,renewable:id!==3,transferable:true,usage:m?{...m,status:"active"}:null,usageErr:false,link:"https://sub.example.com/sub/"+id+"x9Qk2LmPz",isSub:true,qr:true}}
   if(path.startsWith("/purchase"))return{ok:true,order_id:99,amount:90000,wallet:1160000};
-  if(path.startsWith("/purchase-card"))return{ok:true,order_id:100,amount:90000,card_number:"6037-0000-0000-0000",card_holder:"تاتا وی‌پی‌ان"};
-  if(path.startsWith("/topup"))return{ok:true,order_id:101,amount:100000,card_number:"6037-0000-0000-0000",card_holder:"تاتا وی‌پی‌ان"};
+  if(path.startsWith("/purchase-card"))return{ok:true,order_id:100,amount:90000,card_number:"6037-0000-0000-0000",card_holder:"فروشگاه VPN"};
+  if(path.startsWith("/topup"))return{ok:true,order_id:101,amount:100000,card_number:"6037-0000-0000-0000",card_holder:"فروشگاه VPN"};
   if(path.startsWith("/renew-options"))return{ok:true,username:"ali_premium",items:[{id:1,name:"۳۰ گیگ یک‌ماهه",price:90000,days:30,gb:30}]};
   if(path.startsWith("/renew"))return{ok:true,order_id:102,wallet:1160000};
-  if(path.startsWith("/topup"))return{ok:true,order_id:101,amount:100000,card_number:"6037-0000-0000-0000",card_holder:"تاتا وی‌پی‌ان"};
+  if(path.startsWith("/topup"))return{ok:true,order_id:101,amount:100000,card_number:"6037-0000-0000-0000",card_holder:"فروشگاه VPN"};
   if(path.startsWith("/renew-options"))return{ok:true,username:"ali_premium",items:[{id:1,name:"۳۰ گیگ یک‌ماهه",price:90000,days:30,gb:30},{id:2,name:"۱۰۰ گیگ سه‌ماهه",price:240000,days:90,gb:100}]};
   if(path.startsWith("/renew"))return{ok:true,order_id:102,wallet:1160000};
   if(path.startsWith("/plans"))return{ok:true,best:2,categories:[{id:1,name:"🚀 پرسرعت",count:3},{id:2,name:"🏝 اقتصادی",count:2}],hasOthers:false,items:[
