@@ -156,9 +156,8 @@ async function handleSms(request, env, hooks) {
     .replace(/٬/g, ",")
     .trim();
   const deposit = find(clean, env.SMS_PATTERN, DEPOSIT);
-  const debit = deposit === null ? find(clean, env.SMS_DEBIT_PATTERN, DEBIT) : null;
-  const balance = find(clean, env.SMS_BALANCE_PATTERN, BALANCE);
-  if (deposit === null && debit === null) {
+  if (deposit === null) {
+    if (find(clean, env.SMS_DEBIT_PATTERN, DEBIT) !== null) return text("ok"); // برداشت: کاری لازم نیست
     await hooks.notify(`پیامک بانک با الگو تطبیق نشد:\n${body}`);
     return text("no match");
   }
@@ -167,25 +166,10 @@ async function handleSms(request, env, hooks) {
   const ins = await env.DB.prepare("INSERT OR IGNORE INTO pay_sms (hash, at) VALUES (?,?)").bind(await sha256(clean), now).run();
   if (!(ins.meta?.changes > 0)) return text("duplicate");
 
-  // زنجیره‌ی مانده: مانده‌ی جدید باید دقیقاً «مانده‌ی قبلی ± مبلغ» باشه.
-  // پیامک ناجور مانده‌ی ثبت‌شده رو عوض نمی‌کنه؛ فقط ادمین می‌تونه تاییدش کنه.
-  let trusted = false;
-  if (balance !== null) {
-    const expected = balance - (deposit ?? -debit);
-    const r = await env.DB.prepare("UPDATE settings SET value=? WHERE key='pay_balance' AND value=?").bind(String(balance), String(expected)).run();
-    trusted = r.meta?.changes > 0;
-  }
-
-  const order = deposit === null ? null : await env.DB.prepare(
+  const order = await env.DB.prepare(
     "SELECT o.*, p.amount AS pay_amount FROM pay_sessions p JOIN orders o ON o.id=p.order_id WHERE p.amount=? AND p.expires_at>? AND o.status IN ('awaiting_receipt','pending')"
   ).bind(deposit / Number(env.SMS_UNIT || 10), now).first(); // پیامک ریالی: 10
 
-  if (!trusted) {
-    if (order) await env.DB.prepare("UPDATE orders SET status='pending' WHERE id=? AND status='awaiting_receipt'").bind(order.id).run();
-    await hooks.review(body, balance, order);
-    return text("untrusted");
-  }
-  if (deposit === null) return text("ok");
   if (!order) {
     await hooks.notify(`واریز نیازمند بررسی دستی:\n${body}`);
     return text("manual");

@@ -29,5 +29,8 @@ export default [
  "CREATE INDEX IF NOT EXISTS idx_coupons_code ON coupons(code)",
  "CREATE TABLE IF NOT EXISTS pay_sessions (\n  order_id INTEGER PRIMARY KEY,\n  amount INTEGER NOT NULL,\n  created_at INTEGER NOT NULL,\n  expires_at INTEGER NOT NULL\n)",
  "CREATE TABLE IF NOT EXISTS pay_sms (\n  hash TEXT PRIMARY KEY,\n  at INTEGER NOT NULL\n)",
- "CREATE INDEX IF NOT EXISTS idx_pay_sessions_amount ON pay_sessions (amount)"
+ "CREATE INDEX IF NOT EXISTS idx_pay_sessions_amount ON pay_sessions (amount)",
+ "CREATE TABLE IF NOT EXISTS reminders (user_id INTEGER PRIMARY KEY, sent_at INTEGER, count INTEGER, idx INTEGER)",
+ "CREATE TABLE IF NOT EXISTS svc_watch (order_id INTEGER PRIMARY KEY, auto INTEGER DEFAULT 0, checked_at INTEGER DEFAULT 0, warned TEXT, renewed_at INTEGER DEFAULT 0)",
+ "CREATE TABLE IF NOT EXISTS tr_cache (lang TEXT, src TEXT, out TEXT, PRIMARY KEY (lang, src))"
 ];

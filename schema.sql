@@ -212,3 +212,12 @@ CREATE TABLE IF NOT EXISTS pay_sms (
   at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_pay_sessions_amount ON pay_sessions (amount);
+
+-- یادآوری کاربران غیرفعال
+CREATE TABLE IF NOT EXISTS reminders (user_id INTEGER PRIMARY KEY, sent_at INTEGER, count INTEGER, idx INTEGER);
+
+-- هشدار و تمدید خودکار سرویس‌ها
+CREATE TABLE IF NOT EXISTS svc_watch (order_id INTEGER PRIMARY KEY, auto INTEGER DEFAULT 0, checked_at INTEGER DEFAULT 0, warned TEXT, renewed_at INTEGER DEFAULT 0);
+
+-- کش ترجمه‌ی خودکار
+CREATE TABLE IF NOT EXISTS tr_cache (lang TEXT, src TEXT, out TEXT, PRIMARY KEY (lang, src));

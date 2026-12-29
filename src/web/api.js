@@ -1,3 +1,5 @@
+import { userTicketButtons } from "../tickets.js";
+import { DEFAULT_REMINDERS } from "../reengage.js";
 import { newSecret, topupLimits } from "../pay.js";
 /**
  * پنل وب مدیریت ربات — API + صفحه
@@ -14,7 +16,7 @@ const enc = new TextEncoder();
 const SESSION_DAYS = 7;
 const TABLES = ["users", "products", "categories", "configs", "orders", "referrals", "channels", "exit_logs", "panels", "ext_services", "settings", "state", "resellers", "coupons", "tickets", "ticket_messages", "transactions", "audit_logs", "server_health"];
 // جدول state موقتیه؛ فقط اسم‌های دلخواه سرویس‌ها (svcname:*) بکاپ/بازیابی میشن
-const tFilter = (t) => (t === "state" ? "WHERE key LIKE 'svcname:%'" : t === "settings" ? "WHERE key NOT IN ('install_cfg','install_pending')" : "");
+const tFilter = (t) => (t === "state" ? "WHERE key LIKE 'svcname:%'" : t === "settings" ? "WHERE key NOT IN ('install_cfg','install_pending','railway_token')" : "");
 const VERSION = "6.0.0";
 
 let ORIGIN = "";
@@ -284,7 +286,7 @@ R("POST", "/api/tickets/:id/reply", async ({ env, params, body, I, session, requ
     env.DB.prepare("INSERT INTO ticket_messages(ticket_id,sender_id,sender_type,message,created_at) VALUES(?,?,'admin',?,?)").bind(params.id,adminId,message,Date.now()),
     env.DB.prepare("UPDATE tickets SET status='pending',updated_at=? WHERE id=?").bind(Date.now(),params.id),
   ]);
-  const sent=await I.sendMessage(env,t.user_id,`🎫 پاسخ پشتیبانی (تیکت #${params.id}):\n\n${message}`);
+  const sent=await I.sendMessage(env,t.user_id,`🎫 پاسخ پشتیبانی (تیکت #${params.id}):\n\n${message.replace(/&/g,"&amp;").replace(/</g,"&lt;")}`,userTicketButtons(Number(params.id)));
   await audit(env,session,request,"ticket.reply","ticket",params.id);
   return sent?.ok===false?err(sent.description||"پاسخ ذخیره شد اما ارسال تلگرام ناموفق بود"):json({ok:true});
 });
@@ -634,7 +636,7 @@ R("POST", "/api/vpnpanels/:id/test", async ({ env, params, I }) => {
 });
 
 // ---------- تنظیمات ----------
-const SIMPLE_KEYS = { bot_off_text: 500, card_number: 60, card_holder: 80, support_text: 3500, tutorial_text: 3500, bot_display_name: 80, pay_title: 80, text_renames: 8000, theme_color: 7 };
+const SIMPLE_KEYS = { bot_off_text: 500, card_number: 60, card_holder: 80, support_text: 3500, tutorial_text: 3500, bot_display_name: 80, pay_title: 80, text_renames: 8000, theme_color: 7, rich_links: 1500, menu_mode: 8, railway_token: 200, auto_translate: 1, remind_on: 1, remind_audience: 4, remind_days: 3, remind_messages: 6000 };
 R("GET", "/api/settings", async ({ env, I }) => {
   const g = (k, d = "") => I.getSetting(env, k, d);
   const [ui, log, wheel] = await Promise.all([I.loadUiCfg(env), I.getLogCfg(env), I.getWheelPrizes(env)]);
@@ -648,11 +650,14 @@ R("GET", "/api/settings", async ({ env, I }) => {
     ok: true,
     pay: {
       on: env.PAY_OFF !== "1", sender: env.BANK_SENDER || "", unit: String(env.SMS_UNIT || 10), min: lim.min, max: lim.max,
+      pattern: env.SMS_PATTERN || "", debit: env.SMS_DEBIT_PATTERN || "",
       url: ORIGIN ? `${ORIGIN}/sms` : "", headers: JSON.stringify({ "X-Secret": secret }),
     },
     simple: {
       card_number: await g("card_number"), card_holder: await g("card_holder"), support_text: await g("support_text"),
       tutorial_text: await g("tutorial_text"), bot_display_name: await g("bot_display_name", "ربات فروش کانفیگ"),
+      remind_on: await g("remind_on", "0"), remind_days: await g("remind_days", "3"), remind_audience: await g("remind_audience", "all"), remind_messages: await g("remind_messages") || DEFAULT_REMINDERS.join("\n---\n"),
+      rich_links: await g("rich_links"), menu_mode: await g("menu_mode", "both"), railway_token_set: !!(await g("railway_token")), auto_translate: await g("auto_translate", "1"),
       theme_color: await g("theme_color", "#8c3ef0"), pay_title: await g("pay_title"), text_renames: await g("text_renames"),
       referral_percent: await g("referral_percent", "10"), bot_off_text: await g("bot_off_text"),
     },
@@ -679,6 +684,12 @@ R("POST", "/api/settings", async ({ env, body, I, session }) => {
     const p = b.pay, min = Math.round(num(p.min)), max = Math.round(num(p.max));
     if (!(min >= 1000 && max >= min)) return err("حداقل شارژ باید از ۱۰۰۰ تومان بیشتر و از حداکثر کمتر باشه");
     await I.setSetting(env, "pay_on", p.on ? "1" : "0");
+    for (const [key, value] of [["pay_pattern", p.pattern], ["pay_debit_pattern", p.debit]]) {
+      if (value === undefined) continue;
+      const src = str(value, 300).trim();
+      try { if (src) new RegExp(src); } catch { return err("الگوی پیامک نامعتبره"); }
+      await I.setSetting(env, key, src);
+    }
     await I.setSetting(env, "pay_sender", str(p.sender, 40).trim());
     await I.setSetting(env, "pay_unit", String(p.unit) === "1" ? "1" : "10");
     await I.setSetting(env, "topup_min", String(min));
@@ -924,7 +935,7 @@ R("POST", "/api/restore", async ({ env, body, I }) => {
   if (t === "settings") {
     // کلیدهای نصب‌کننده هیچ‌وقت از فایل بکاپ نوشته نمیشن
     const ki = cols.find(([c]) => c === "key")?.[1];
-    if (ki !== undefined) rows = rows.filter((r) => !String(r[ki] ?? "").startsWith("install_"));
+    if (ki !== undefined) rows = rows.filter((r) => !String(r[ki] ?? "").startsWith("install_") && r[ki] !== "railway_token");
   }
   const sql = `INSERT OR REPLACE INTO ${t} (${cols.map(([c]) => c).join(",")}) VALUES (${cols.map(() => "?").join(",")})`;
   for (const r of rows) stmts.push(env.DB.prepare(sql).bind(...cols.map(([, i]) => (r[i] === undefined ? null : r[i]))));

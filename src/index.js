@@ -12,6 +12,12 @@ import { createPayment, handlePay, payEnabled, topupLimits, applyPaySettings } f
 import { parseRenames, renamePayload, renameText, unrenameText } from "./rename.js";
 import { serviceCard } from "./card.js";
 import { THEMES, themePage } from "./theme.js";
+import { runReminders } from "./reengage.js";
+import { LANGS, pairsFor, toPersian, parseLinks } from "./i18n.js";
+import { translatePayload, sourceOf } from "./translate.js";
+import { railwayStatus, lastChanceBackup, railwayToken } from "./railway.js";
+import { checkServices, dailyReport, makeOffer, offerPrice, useOffer, ensureExtras } from "./extras.js";
+import { handleTicketCallback, handleTicketMessage, supportButtons } from "./tickets.js";
 import { PANEL_TYPES, hydratePanel, randomId, isIpHost, customPort, panelCreateUser, panelUsage, panelRenew, panelTest, panelFindUser, panelRenewExisting, ownsSubscription, clearPanelCache } from "./panels.js";
 import { qrPng } from "./qr.js";
 import { getSettingCached, setSettingCached } from "./web/optimizer.js";
@@ -35,11 +41,12 @@ const MENU_ITEMS = [
   { key: "tutorial", label: "📚 آموزش اتصال", style: "primary" },
   { key: "miniapp", label: "📱 مینی‌اپ", style: "success" }, // فقط وقتی مینی‌اپ از پنل روشن باشه نمایش داده میشه
   { key: "lookup", label: "🔎 استعلام/تمدید اشتراک قبلی", style: "primary" },
+  { key: "lang", label: "🌐 زبان", style: "primary" },
   { key: "admin", label: "🛠 پنل مدیریت", style: "primary" },
 ];
 const MENU_BY_KEY = Object.fromEntries(MENU_ITEMS.map((m) => [m.key, m]));
 // چیدمان پیش‌فرض منوی اصلی (هر آرایه = یک ردیف). ادمین از پنل وب می‌تونه عوضش کنه (cfg.layout)
-const DEFAULT_MENU_LAYOUT = [["buy", "renew"], ["trial", "wheel"], ["services", "wallet"], ["referral", "pricing"], ["support", "tutorial"], ["lookup"], ["miniapp"], ["admin"]];
+const DEFAULT_MENU_LAYOUT = [["buy", "renew"], ["trial", "wheel"], ["services", "wallet"], ["referral", "pricing"], ["support", "tutorial"], ["lookup", "lang"], ["miniapp"], ["admin"]];
 const COLOR_EMOJI = { primary: "🟦", success: "🟩", danger: "🟥", none: "⬜" };
 const COLOR_NAME = { primary: "آبی", success: "سبز", danger: "قرمز", none: "بدون رنگ" };
 const VALID_STYLES = ["primary", "success", "danger", "none"];
@@ -93,7 +100,7 @@ function resolveMenuKey(cfg, text) {
 
 // ---------- استایل رنگی دکمه‌ها (Bot API: style = primary آبی | success سبز | danger قرمز) ----------
 // فقط روی کلاینت‌های جدید (بعد از فوریه ۲۰۲۶) دیده میشه؛ روی قدیمی‌ها دکمه معمولی نشون داده میشه.
-const STYLED_METHODS = new Set(["sendMessage", "editMessageText", "sendPhoto", "editMessageReplyMarkup"]);
+const STYLED_METHODS = new Set(["sendRichMessage", "sendMessage", "editMessageText", "sendPhoto", "editMessageReplyMarkup"]);
 function pickRole(btn) {
   const d = btn.callback_data || "";
   if (/^adm:(ord_no|pdel_confirm|pndel_confirm|cfgdel|ban|pdel|pndel):/.test(d)) return "danger";
@@ -162,8 +169,19 @@ async function renamePage(env, res) {
 }
 const loadRenames = async (env) => parseRenames(await getSetting(env, "text_renames", "").catch(() => ""));
 
+const langOf = async (env, chatId) => (Number(chatId) > 0 ? (await stateGet(env, `lang:${chatId}`).catch(() => null)) || "fa" : "fa");
+// اول ترجمه‌ی زبان کاربر، بعد تغییرنام‌های ادمین
+const localize = async (env, payload) => {
+  const lang = await langOf(env, payload?.chat_id);
+  const renames = await loadRenames(env);
+  if (lang === "fa") return renamePayload(payload, renames);
+  // با ترجمه‌ی خودکار: اول تغییرنام‌ها روی فارسی، بعد ترجمه‌ی کل متن
+  if ((await getSetting(env, "auto_translate", "1")) === "1") return translatePayload(env, renamePayload(payload, renames), lang);
+  return renamePayload(renamePayload(payload, pairsFor(lang)), renames);
+};
+
 async function rawCall(env, method, payload) {
-  payload = renamePayload(payload, await loadRenames(env));
+  payload = await localize(env, payload);
   const res = await fetch(`${TG(env.BOT_TOKEN)}/${method}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -173,6 +191,10 @@ async function rawCall(env, method, payload) {
 }
 async function tgCall(env, method, payload) {
   let p = payload;
+  // حالت «فقط داخل پیام»: هر جا منوی پایین قرار بود بیاد، همون دکمه‌ها زیر پیام میان
+  if (p?.reply_markup?.keyboard?.[0]?.[0]?._key && method === "sendMessage" && (await menuMode(env)) === "inline") {
+    p = { ...p, reply_markup: { inline_keyboard: await menuAsButtons(env, p.reply_markup) } };
+  }
   if (p && p.reply_markup && STYLED_METHODS.has(method)) {
     const cfg = await loadUiCfg(env);
     let m = styleMarkup(p.reply_markup, cfg);
@@ -188,7 +210,7 @@ async function tgCall(env, method, payload) {
 }
 // آپلود فایل (برای QR): multipart/form-data
 async function tgUpload(env, method, fields, fileField, fileName, bytes) {
-  fields = renamePayload(fields, await loadRenames(env));
+  fields = await localize(env, fields);
   const form = new FormData();
   for (const [k, v] of Object.entries(fields)) {
     if (v === undefined || v === null) continue;
@@ -384,9 +406,9 @@ function mainMenuKeyboard(admin) {
 
 const ADMIN_GROUPS = {
   shop: ["🛍 فروشگاه", [["📦 محصولات", "products"], ["🔌 پنل‌های VPN", "panels"], ["🧾 رسیدها", "orders"], ["💳 شماره کارت", "cardset"]]],
-  users: ["👥 کاربران", [["👤 مدیریت کاربران", "users"], ["🔎 استعلام اشتراک", "sub"], ["📢 پیام همگانی", "broadcast"], ["🌍 کانال اجباری", "channels"], ["🤝 پورسانت معرف", "refset"], ["🎰 گردونه", "wheelset"]]],
-  look: ["🎨 ظاهر و متن‌ها", [["🌈 رنگ اصلی", "theme"], ["🔘 دکمه‌ها", "ui"], ["👋 خوش‌آمدگویی", "welcome"], ["📜 قوانین", "rules"], ["☎️ پشتیبانی و آموزش", "texts"]]],
-  system: ["⚙️ سیستم", [["📊 آمار", "stats"], ["💾 بکاپ", "backup"], ["📣 گروه گزارش", "log"]]],
+  users: ["👥 کاربران", [["👤 مدیریت کاربران", "users"], ["🔎 استعلام اشتراک", "sub"], ["📢 پیام همگانی", "broadcast"], ["🌍 کانال اجباری", "channels"], ["🤝 پورسانت معرف", "refset"], ["🎰 گردونه", "wheelset"], ["⏰ یادآوری خودکار", "remind"], ["🎫 تیکت‌ها", "tickets"]]],
+  look: ["🎨 ظاهر و متن‌ها", [["🌈 رنگ اصلی", "theme"], ["🔘 دکمه‌ها", "ui"], ["👋 خوش‌آمدگویی", "welcome"], ["📜 قوانین", "rules"], ["💬 نوع منو", "rich"], ["☎️ پشتیبانی و آموزش", "texts"]]],
+  system: ["⚙️ سیستم", [["📊 آمار", "stats"], ["💾 بکاپ", "backup"], ["📣 گروه گزارش", "log"], ["🤖 خودکارها", "auto"], ["☁️ حساب Railway", "railway"]]],
 };
 const twoColumns = (items) => items.reduce((rows, b, i) => (i % 2 ? rows[rows.length - 1].push(b) : rows.push([b]), rows), []);
 
@@ -698,7 +720,7 @@ async function dumpDatabaseSql(env) {
     const qn = `"${t.name.replace(/"/g, '""')}"`;
     counts[t.name] = 0;
     for (let offset = 0; ; offset += 2000) {
-      const where = t.name === "settings" ? "WHERE key NOT IN ('install_cfg','install_pending')" : ""; // توکن/رمز نصب‌کننده توی بکاپ نمیره
+      const where = t.name === "settings" ? "WHERE key NOT IN ('install_cfg','install_pending','railway_token')" : ""; // توکن/رمز نصب‌کننده توی بکاپ نمیره
       const { results } = await env.DB.prepare(`SELECT * FROM ${qn} ${where} ORDER BY rowid LIMIT 2000 OFFSET ?`).bind(offset).all();
       if (!results || !results.length) break;
       for (const row of results) {
@@ -960,6 +982,7 @@ async function payCommission(env, order) {
 // ---------- تکمیل سفارش‌ها (اتمیک) ----------
 // خروجی: { ok:true } یا { ok:false, reason: out_of_stock|panel_error|already|error, detail }
 async function fulfillPurchase(env, order) {
+  if (order.amount > 0) await useOffer(env, order.user_id, extraHooks);
   return withOrderLock(env, order, async () => {
     const product = await env.DB.prepare("SELECT * FROM products WHERE id=?").bind(order.product_id).first();
     if (!product) return { ok: false, reason: "no_product", detail: "محصول پیدا نشد" };
@@ -1032,6 +1055,7 @@ async function fulfillRenewExt(env, order) {
 
 async function fulfillRenew(env, order) {
   return withOrderLock(env, order, async () => {
+    await useOffer(env, order.user_id, extraHooks);
     if (order.ext_id) return fulfillRenewExt(env, order);
     const base = await env.DB.prepare("SELECT * FROM orders WHERE id=?").bind(order.renew_of).first();
     const product = await env.DB.prepare("SELECT * FROM products WHERE id=?").bind(order.product_id).first();
@@ -1119,7 +1143,7 @@ async function completeRegistration(env, tgUser, referrerId) {
   );
   const cfgW = await loadUiCfg(env);
   const welcomeText = await renderWelcome(env, cfgW, tgUser, "new");
-  const sent = await sendMessage(env, userId, welcomeText, mainMenuKeyboard(isAdmin(env, userId)));
+  const sent = await sendHome(env, userId, userId, welcomeText);
   if (sent && sent.ok === false) {
     // اگه متن سفارشی به هر دلیلی ارسال نشد، متن پیش‌فرض می‌رسه تا کاربر بدون منو نمونه
     const fallback = await renderWelcome(env, {}, tgUser, "new");
@@ -1283,6 +1307,44 @@ async function sendRules(env, chatId, cfg, { preview = false } = {}) {
   }
 }
 // ادامه مسیر /start بعد از پذیرش قوانین: عضویت اجباری ← ثبت‌نام (با رفرال ذخیره‌شده)
+const menuMode = async (env) => {
+  const m = await getSetting(env, "menu_mode", "both"); // both | inline | keyboard
+  return ["both", "inline", "keyboard"].includes(m) ? m : "both";
+};
+// دکمه‌های منو (با همون چیدمان، متن و دکمه‌های خاموشِ تنظیمات) به شکل دکمه‌ی شیشه‌ای
+async function menuAsButtons(env, markup) {
+  const cfg = await loadUiCfg(env);
+  return styleMarkup(markup, cfg).keyboard.map((row) =>
+    row.map((b) => {
+      const text = typeof b === "string" ? b : b.text;
+      const out = b.web_app ? { text, web_app: b.web_app } : { text, callback_data: `home:${resolveMenuKey(cfg, text)}` };
+      return b.style ? { ...out, style: b.style } : out;
+    })
+  );
+}
+// پیام شروع: طبق حالت انتخابی. اگه تلگرام Rich Message رو قبول نکرد، پیام معمولی میره
+async function sendHome(env, chatId, userId, welcome) {
+  const keyboard = mainMenuKeyboard(isAdmin(env, userId));
+  const mode = await menuMode(env);
+  if (mode !== "keyboard") {
+    const lang = await langOf(env, chatId);
+    const renames = await loadRenames(env);
+    const t = (s) => s; // ترجمه و تغییرنام موقع ارسال انجام میشه
+    const rows = (await menuAsButtons(env, keyboard.reply_markup)).map((r) => r.map((b) => ({ ...b, text: t(b.text) })));
+    const links = parseLinks(await getSetting(env, "rich_links", "")).map((l) => ({ ...l, style: "primary" }));
+    for (let i = 0; i < links.length; i += 2) rows.push(links.slice(i, i + 2));
+    const plain = String(welcome).replace(/<[^>]+>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+    const r = await tgCall(env, "sendRichMessage", {
+      chat_id: chatId,
+      rich_message: { is_rtl: lang === "fa" || lang === "ar", blocks: [{ type: "paragraph", text: t(plain) }, ...rows.map((buttons) => ({ type: "buttons", buttons }))] },
+      reply_markup: mode === "inline" ? { remove_keyboard: true } : keyboard.reply_markup, // حالت فقط‌داخلی: کیبورد قبلی برداشته میشه
+    }).catch(() => null);
+    if (r?.ok) return r;
+  }
+  return sendMessage(env, chatId, welcome, keyboard);
+}
+const languageMenu = () => ({ reply_markup: { inline_keyboard: twoColumns(Object.entries(LANGS).map(([k, name]) => ({ text: name, callback_data: `lang:${k}` }))) } });
+
 async function continueStart(env, tgUser, chatId) {
   const userId = tgUser.id;
   const { ok, missing } = await checkMembership(env, userId);
@@ -1292,7 +1354,7 @@ async function continueStart(env, tgUser, chatId) {
   }
   const dbUser = await getUser(env, userId);
   if (dbUser && dbUser.registered) {
-    await sendMessage(env, chatId, await renderWelcome(env, await loadUiCfg(env), tgUser, "back"), mainMenuKeyboard(isAdmin(env, userId)));
+    await sendHome(env, chatId, userId, await renderWelcome(env, await loadUiCfg(env), tgUser, "back"));
     return;
   }
   const pendingRef = await stateGet(env, `pending_ref:${userId}`);
@@ -1398,6 +1460,88 @@ async function runDeepLink(env, from, chatId, deep, dbUser) {
   await handleCallback(env, { id: "deeplink", from, message: { chat: { id: chatId }, message_id: mid }, data });
 }
 
+const ticketHooks = {
+  send: (env, id, text, extra) => sendMessage(env, id, text, extra),
+  photo: (env, id, photo, caption, extra = {}) => tgCall(env, "sendPhoto", { chat_id: id, photo, caption, parse_mode: "HTML", ...extra }),
+  answer: (env, id, text) => answerCallback(env, id, text),
+  admins: (env) => adminIds(env),
+  isAdmin: (env, id) => isAdmin(env, id),
+  setUserState: (env, id, st) => setUserState(env, id, st),
+  clearUserState: (env, id) => clearUserState(env, id),
+  setAdminState: (env, id, st) => setAdminState(env, id, st),
+  clearAdminState: (env, id) => clearAdminState(env, id),
+};
+// اگه منتظر متن تیکت هستیم، همین پیام رو تیکت حساب کن
+async function ticketInput(env, message, menuKey) {
+  const userId = message.from.id;
+  if (menuKey || String(message.text || "").startsWith("/")) return false;
+  const admin = isAdmin(env, userId) ? await getAdminState(env, userId) : null;
+  if (admin && JSON.parse(admin).action === "railway_token" && message.text) {
+    await clearAdminState(env, userId);
+    await setSetting(env, "railway_token", message.text.trim());
+    await tgCall(env, "deleteMessage", { chat_id: message.chat.id, message_id: message.message_id }); // توکن توی چت نمونه
+    await sendMessage(env, message.chat.id, await railwayStatus(env), { reply_markup: { inline_keyboard: [[{ text: "☁️ حساب Railway", callback_data: "adm:railway" }]] } });
+    return true;
+  }
+  for (const raw of [admin, await getUserState(env, userId)]) {
+    const st = raw ? JSON.parse(raw) : null;
+    if (st?.action === "ticket" || st?.action === "ticket_answer") {
+      await handleTicketMessage(env, message, st, ticketHooks);
+      return true;
+    }
+  }
+  return false;
+}
+
+const extraHooks = {
+  getSetting: (env, k, d) => getSetting(env, k, d),
+  stateGet: (env, k) => stateGet(env, k),
+  stateSet: (env, k, v) => stateSet(env, k, v),
+  send: (env, id, text, extra) => sendMessage(env, id, text, extra),
+  admins: (env) => adminIds(env),
+  usage: async (env, o) => panelUsage(await getPanel(env, o.panel_id), { username: o.panel_username, extra: safeJson(o.panel_extra) }),
+  autoRenew: (env, o) => autoRenew(env, o),
+  railway: async (env) => ((await railwayToken(env)) ? railwayStatus(env) : ""),
+  backup: (env) => sendBackupToLog(env, { auto: true }),
+  downPanels: async (env) => {
+    const { results } = await env.DB.prepare("SELECT * FROM panels WHERE enabled=1 LIMIT 10").all();
+    const down = [];
+    for (const row of results || []) await panelFindUser(hydratePanel(row), "healthcheck_user").catch(() => down.push(row.name));
+    return down;
+  },
+};
+async function autoRenew(env, o) {
+  const base = await env.DB.prepare(`SELECT o.id, o.product_id, ${RENEW_COLS} FROM orders o JOIN products p ON p.id=o.product_id WHERE o.id=? AND ${RENEW_WHERE}`).bind(o.id, o.user_id).first();
+  if (!base) return { ok: false };
+  if (await env.DB.prepare(`SELECT id FROM orders WHERE renew_of=? AND status IN ${PENDING_ORDER_STATUSES}`).bind(o.id).first()) return { ok: false };
+  const plan = renewPlan(base);
+  if (!(plan.price > 0)) return { ok: false };
+  const price = await offerPrice(env, o.user_id, plan.price, extraHooks);
+  const debit = await env.DB.prepare("UPDATE users SET wallet_balance=wallet_balance-? WHERE id=? AND wallet_balance>=? AND IFNULL(is_banned,0)=0").bind(price, o.user_id, price).run();
+  if (!(debit.meta?.changes > 0)) return { ok: false, reason: "balance", price };
+  let orderId = null;
+  try {
+    const ins = await env.DB.prepare("INSERT INTO orders (user_id, product_id, type, amount, status, renew_of, gb, days, created_at) VALUES (?,?,'renew',?,'pending',?,?,?,?)")
+      .bind(o.user_id, base.product_id, price, o.id, plan.gb, plan.days, Date.now()).run();
+    orderId = ins.meta.last_row_id;
+    const r = await fulfillOrder(env, await env.DB.prepare("SELECT * FROM orders WHERE id=?").bind(orderId).first());
+    if (r.ok) return { ok: true, price };
+  } catch (e) {
+    console.error("auto renew", e?.message || e);
+  }
+  // ناموفق: پول برمی‌گرده و سفارش رد میشه
+  await env.DB.prepare("UPDATE users SET wallet_balance=wallet_balance+? WHERE id=?").bind(price, o.user_id).run();
+  if (orderId) await env.DB.prepare("UPDATE orders SET status='rejected' WHERE id=?").bind(orderId).run();
+  return { ok: false };
+}
+// کارهای ساعتی
+async function runExtras(env) {
+  const log = (e) => console.error("extras", e?.message || e);
+  await checkServices(env, extraHooks).catch(log);
+  await dailyReport(env, extraHooks).catch(log);
+  await lastChanceBackup(env, extraHooks).catch(log);
+}
+
 async function handleMessage(env, message) {
   if (message.chat.type !== "private") {
     await handleGroupMessage(env, message);
@@ -1461,6 +1605,8 @@ async function handleMessage(env, message) {
     return;
   }
 
+  if (await ticketInput(env, message, mk)) return;
+
   // ---------- عکس رسید ----------
   if (message.photo && message.photo.length) {
     const raw = await getUserState(env, userId);
@@ -1517,7 +1663,7 @@ async function handleMessage(env, message) {
         await runDeepLink(env, message.from, chatId, deep, dbUser); // لینک عمیق مینی‌اپ: مستقیم همون صفحه
         return;
       }
-      await sendMessage(env, chatId, await renderWelcome(env, cfg, message.from, "back"), mainMenuKeyboard(isAdmin(env, userId)));
+      await sendHome(env, chatId, userId, await renderWelcome(env, cfg, message.from, "back"));
       return;
     }
     await completeRegistration(env, message.from, referrerId);
@@ -1690,9 +1836,14 @@ async function handleMessage(env, message) {
     return;
   }
 
+  if (mk === "lang" || text === "/lang") {
+    await sendMessage(env, chatId, "🌐 زبان / Language", languageMenu());
+    return;
+  }
+
   if (mk === "support") {
     const t = await getSetting(env, "support_text", "پشتیبانی هنوز توسط ادمین تنظیم نشده.");
-    await sendMessage(env, chatId, t);
+    await sendMessage(env, chatId, t, (await loadUiCfg(env)).features?.tickets === false ? {} : supportButtons);
     return;
   }
 
@@ -2062,6 +2213,11 @@ async function buildServiceDetail(env, userId, cfg, kind, id) {
   if (r2.length) rows.push(r2);
   if (!cfg.menu.tutorial?.hidden) rows.push([{ text: "📚 نحوه اتصال به سرویس", callback_data: "tutorial" }]);
   if (canTransfer && cfg.transfer_enabled !== false) rows.push([{ text: "🔁 انتقال سرویس به کاربر دیگه", callback_data: `sv:xf:${kind}:${id}` }]);
+  if (kind === "o" && renewCb) {
+    await ensureExtras(env);
+    const w = await env.DB.prepare("SELECT auto FROM svc_watch WHERE order_id=?").bind(id).first();
+    rows.push([{ text: `🔁 تمدید خودکار: ${w?.auto ? "روشن ✅" : "خاموش"}`, callback_data: `ar:${id}` }]);
+  }
   rows.push([{ text: "✏️ تغییر نام نمایشی", callback_data: `sv:rn:${kind}:${id}` }]);
   rows.push([{ text: "🔙 برگشت به لیست", callback_data: "sv:l" }]);
   return { text: lines.join("\n"), reply_markup: { inline_keyboard: rows }, card };
@@ -2923,6 +3079,36 @@ async function handleCallback(env, cq) {
     }
   }
 
+  if (data.startsWith("ar:")) {
+    const id = Number(data.split(":")[1]);
+    const base = await env.DB.prepare(`SELECT o.id, o.product_id, ${RENEW_COLS} FROM orders o JOIN products p ON p.id=o.product_id WHERE o.id=? AND ${RENEW_WHERE}`).bind(id, userId).first();
+    if (!base) return answerCallback(env, cq.id, "این سرویس قابل تمدید خودکار نیست.", true);
+    await ensureExtras(env);
+    await env.DB.prepare("INSERT INTO svc_watch (order_id, auto) VALUES (?,1) ON CONFLICT(order_id) DO UPDATE SET auto=1-IFNULL(auto,0), checked_at=0").bind(id).run();
+    const on = (await env.DB.prepare("SELECT auto FROM svc_watch WHERE order_id=?").bind(id).first())?.auto;
+    await answerCallback(env, cq.id, on ? `روشن شد. یک روز مونده یا با ۹۵٪ مصرف، ${fmtMoney(renewPlan(base).price)} (قیمت روز) از کیف پول کم و سرویس ریست و تمدید میشه.` : "تمدید خودکار خاموش شد.", true);
+    await showServiceView(env, chatId, messageId, await buildServiceDetail(env, userId, await loadUiCfg(env), "o", id));
+    return;
+  }
+
+  if (data.startsWith("lang:") && LANGS[data.slice(5)]) {
+    await stateSet(env, `lang:${userId}`, data.slice(5));
+    await answerCallback(env, cq.id, LANGS[data.slice(5)]);
+    await sendMessage(env, chatId, "از منوی زیر استفاده کن:", mainMenuKeyboard(isAdmin(env, userId)));
+    return;
+  }
+  // دکمه‌های داخل پیام شروع = همون دکمه‌ی منو
+  if (data.startsWith("home:") && MENU_BY_KEY[data.slice(5)]) {
+    await answerCallback(env, cq.id, "");
+    await handleMessage(env, { message_id: messageId, chat: cq.message.chat, from: cq.from, text: MENU_BY_KEY[data.slice(5)].label });
+    return;
+  }
+
+  if (data.startsWith("tk:")) {
+    await handleTicketCallback(env, cq, ticketHooks);
+    return;
+  }
+
   if (data === "rules_ok") {
     await stateSet(env, `rules_ok:${userId}`, String(Date.now()));
     await answerCallback(env, cq.id, "✅ قوانین پذیرفته شد");
@@ -3110,7 +3296,7 @@ async function handleCallback(env, cq) {
       await answerCallback(env, cq.id, "این محصول عوض شده؛ دوباره از «خرید اشتراک» شروع کن.", true);
       return;
     }
-    await payFromWallet(env, cq, userId, { type: "purchase", productId: product.id, amount: product.price, renewOf: null, configName: product.panel_id ? await peekCfgName(env, userId) : null });
+    await payFromWallet(env, cq, userId, { type: "purchase", productId: product.id, amount: await offerPrice(env, userId, product.price, extraHooks), renewOf: null, configName: product.panel_id ? await peekCfgName(env, userId) : null });
     return;
   }
 
@@ -3125,6 +3311,7 @@ async function handleCallback(env, cq) {
       await answerCallback(env, cq.id, "این محصول عوض شده؛ دوباره از «خرید اشتراک» شروع کن.", true);
       return;
     }
+    product.price = await offerPrice(env, userId, product.price, extraHooks);
     const res = await env.DB.prepare(
       "INSERT INTO orders (user_id, product_id, type, amount, status, panel_username, created_at) VALUES (?,?,'purchase',?,'awaiting_receipt',?,?)"
     ).bind(userId, productId, product.price, product.panel_id ? await peekCfgName(env, userId) : null, Date.now()).run();
@@ -3485,6 +3672,7 @@ async function handleCallback(env, cq) {
       return;
     }
     const plan = renewPlan(base);
+    plan.price = await offerPrice(env, userId, plan.price, extraHooks);
     if (kind === "renew") {
       await answerCallback(env, cq.id, "");
       await sendMessage(
@@ -3591,9 +3779,64 @@ async function handleAdminCallback(env, cq, chatId, messageId, adminId, data) {
 
   if (action === "g" && ADMIN_GROUPS[parts[2]]) {
     const [label, items] = ADMIN_GROUPS[parts[2]];
-    const rows = twoColumns(items.map(([text, a]) => ({ text, callback_data: `adm:${a}` })));
+    const rows = twoColumns(items.map(([text, a]) => ({ text, callback_data: a === "tickets" ? "tk:list:0" : `adm:${a}` })));
     rows.push([{ text: "🔙 برگشت", callback_data: "adm:main", style: "none" }]);
     await editMessageText(env, chatId, messageId, `<b>${label}</b>`, { reply_markup: { inline_keyboard: rows } });
+    return;
+  }
+
+  if (action === "remind") {
+    if (parts[2] === "on" || parts[2] === "off") await setSetting(env, "remind_on", parts[2] === "on" ? "1" : "0");
+    if (/^\d+$/.test(parts[2] || "")) await setSetting(env, "remind_days", parts[2]);
+    if (parts[2] === "all" || parts[2] === "idle") await setSetting(env, "remind_audience", parts[2]);
+    const on = (await getSetting(env, "remind_on", "0")) === "1";
+    const all = (await getSetting(env, "remind_audience", "all")) === "all";
+    const days = await getSetting(env, "remind_days", "3");
+    const rows = [
+      [{ text: on ? "🔴 خاموش کردن" : "🟢 روشن کردن", callback_data: `adm:remind:${on ? "off" : "on"}` }],
+      [{ text: `${all ? "✅ " : ""}همه‌ی کاربرها`, callback_data: "adm:remind:all" }, { text: `${all ? "" : "✅ "}فقط غیرفعال‌ها`, callback_data: "adm:remind:idle" }],
+      ["2", "3", "7", "14"].map((d) => ({ text: `${d === days ? "✅ " : ""}${d} روز`, callback_data: `adm:remind:${d}` })),
+      [{ text: "🔙 برگشت", callback_data: "adm:g:users", style: "none" }],
+    ];
+    await editMessageText(env, chatId, messageId, `⏰ <b>یادآوری خودکار</b>\n\nوضعیت: ${on ? "روشن" : "خاموش"}\n${all ? `همه‌ی کاربرها هر <b>${days}</b> روز یک پیام می‌گیرن` : `بعد از <b>${days}</b> روز سر نزدن پیام میره`} (ساعت ۱۰ تا ۲۱).\nمتن‌ها رو از تنظیمات پنل وب عوض کن.`, { reply_markup: { inline_keyboard: rows } });
+    return;
+  }
+
+  if (action === "railway") {
+    if (parts[2] === "token") {
+      await setAdminState(env, chatId, { action: "railway_token" }); // چت خصوصی ادمین
+      await editMessageText(env, chatId, messageId, "🔑 توکن حساب Railway رو بفرست (از railway.com/account/tokens).\nپیامت بعد از ذخیره پاک میشه.", { reply_markup: { inline_keyboard: [[{ text: "❌ انصراف", callback_data: "tk:x" }]] } });
+      return;
+    }
+    await editMessageText(env, chatId, messageId, await railwayStatus(env), { reply_markup: { inline_keyboard: [[{ text: "🔄 بروزرسانی", callback_data: "adm:railway" }], [{ text: "🔑 ثبت / تغییر توکن", callback_data: "adm:railway:token" }], [{ text: "🔙 برگشت", callback_data: "adm:g:system", style: "none" }]] } });
+    return;
+  }
+
+  if (action === "auto") {
+    const [key, value] = [parts[2], parts[3]];
+    if (["warn_on", "report_on", "offer_pct", "offer_max"].includes(key)) await setSetting(env, key, value);
+    const warn = (await getSetting(env, "warn_on", "1")) === "1";
+    const report = (await getSetting(env, "report_on", "1")) === "1";
+    const pct = await getSetting(env, "offer_pct", "10");
+    const cap = await getSetting(env, "offer_max", "20000");
+    const pick = (k, v, now, label) => ({ text: `${String(v) === String(now) ? "✅ " : ""}${label}`, callback_data: `adm:auto:${k}:${v}` });
+    const rows = [
+      [{ text: `هشدار انقضا: ${warn ? "روشن ✅" : "خاموش"}`, callback_data: `adm:auto:warn_on:${warn ? 0 : 1}` }],
+      [{ text: `گزارش روزانه: ${report ? "روشن ✅" : "خاموش"}`, callback_data: `adm:auto:report_on:${report ? 0 : 1}` }],
+      [0, 5, 10, 15, 20].map((v) => pick("offer_pct", v, pct, v ? `${v}٪` : "بدون تخفیف")),
+      [10000, 20000, 50000].map((v) => pick("offer_max", v, cap, `سقف ${v / 1000}هزار`)),
+      [{ text: "🔙 برگشت", callback_data: "adm:g:system", style: "none" }],
+    ];
+    await editMessageText(env, chatId, messageId, `🤖 <b>خودکارها</b>\n\nتخفیف برگشت همراه یادآوری به کاربر غیرفعال میره (یادآوری باید روشن باشه).\nدرصد و سقف تخفیف رو انتخاب کن:`, { reply_markup: { inline_keyboard: rows } });
+    return;
+  }
+
+  if (action === "rich") {
+    if (["both", "inline", "keyboard"].includes(parts[2])) await setSetting(env, "menu_mode", parts[2]);
+    const now = await menuMode(env);
+    const rows = [["both", "هر دو منو"], ["inline", "فقط داخل پیام"], ["keyboard", "فقط منوی پایین"]].map(([k, label]) => [{ text: `${k === now ? "✅ " : ""}${label}`, callback_data: `adm:rich:${k}` }]);
+    rows.push([{ text: "🔙 برگشت", callback_data: "adm:g:look", style: "none" }]);
+    await editMessageText(env, chatId, messageId, "💬 <b>نوع منوی ربات</b>\n\nتغییر از /start بعدی دیده میشه.", { reply_markup: { inline_keyboard: rows } });
     return;
   }
 
@@ -4638,9 +4881,18 @@ export default {
     if (!isInstalled(env)) return { idle: true }; // هنوز نصب نشده
     { const po = await getSetting(env, "public_origin", ""); if (po) setOrigin(env, po); }
     // Cron هر دقیقه / تایمر سرور = ادامه‌ی پیام همگانی؛ بقیه = بکاپ شبانه
-    if (event.cron === "* * * * *") return runBroadcastTick(env, { maxSends: 40 });
+    const remind = () => runReminders(env, { getSetting, send: (id, text) => sendMessage(env, id, text), offer: (id) => makeOffer(env, id, extraHooks), limit: event.cron === "web-clean" ? 500 : 20 });
+    if (event.cron === "* * * * *") {
+      await remind().catch((e) => console.error("remind", e?.message || e));
+      if (new Date().getUTCMinutes() === 0) await runExtras(env);
+      return runBroadcastTick(env, { maxSends: 20 });
+    }
     if (event.cron === "broadcast") return runBroadcastTick(env, { unlimited: true });
-    if (event.cron === "web-clean") return runPanelCleanup(env);
+    if (event.cron === "web-clean") {
+      await remind().catch((e) => console.error("remind", e?.message || e)); // تایمر ساعتی سرور
+      await runExtras(env);
+      return runPanelCleanup(env);
+    }
     await runPanelCleanup(env).catch(() => {}); // پاکسازی توکن‌های ورود پنل (روزی یک‌بار)
     return sendBackupToLog(env, { auto: true });
   },
@@ -4679,7 +4931,13 @@ export default {
 
       try {
         if (update.message) {
-          if (update.message.text) update.message.text = unrenameText(update.message.text, await loadRenames(env));
+          if (update.message.text) {
+            const lang = await langOf(env, update.message.chat?.id);
+            const typed = update.message.text;
+            let back = toPersian(typed, lang);
+            if (back === typed) back = await sourceOf(env, typed, lang);
+            update.message.text = unrenameText(back, await loadRenames(env));
+          }
           await handleMessage(env, update.message);
         } else if (update.callback_query) {
           await handleCallback(env, update.callback_query);

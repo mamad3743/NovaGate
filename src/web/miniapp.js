@@ -1,3 +1,4 @@
+import { adminTicketButtons } from "../tickets.js";
 import { topupLimits } from "../pay.js";
 /**
  * مینی‌اپ تلگرام (مخصوص مشتری‌ها) — /app و /app/api/*
@@ -379,7 +380,7 @@ export async function handleMiniApp(request, env, ctx, I) {
     if(!subject||!message)return err("موضوع و متن پیام رو وارد کن.");
     const now=Date.now();const ins=await env.DB.prepare("INSERT INTO tickets(user_id,subject,status,priority,created_at,updated_at) VALUES(?,?,'open','normal',?,?)").bind(uid,subject,now,now).run();const id=ins.meta.last_row_id;
     await env.DB.prepare("INSERT INTO ticket_messages(ticket_id,sender_id,sender_type,message,created_at) VALUES(?,?,'user',?,?)").bind(id,uid,message,now).run();
-    for(const adminId of (env.ADMIN_IDS||"").split(",").map(x=>x.trim()).filter(Boolean))await I.sendMessage(env,adminId,`🎫 تیکت جدید #${id}\nکاربر: ${uid}\nموضوع: ${subject}\n\n${message}`).catch(()=>{});
+    for(const adminId of (env.ADMIN_IDS||"").split(",").map(x=>x.trim()).filter(Boolean))await I.sendMessage(env,adminId,`🎫 تیکت جدید #${id}\nکاربر: ${uid}\nموضوع: ${subject}\n\n${message}`,adminTicketButtons(id)).catch(()=>{});
     return json({ok:true,id});
   }
   if (/^\/app\/api\/tickets\/\d+$/.test(p) && request.method === "GET") {
@@ -392,7 +393,7 @@ export async function handleMiniApp(request, env, ctx, I) {
     const id=Number(ticketReplyMatch[1]);let body;try{body=await request.json()}catch{return err("درخواست نامعتبره.")};const message=String(body.message||"").trim().slice(0,3500);if(!message)return err("متن پیام خالیه.");
     const ticket=await env.DB.prepare("SELECT id,status FROM tickets WHERE id=? AND user_id=?").bind(id,uid).first();if(!ticket)return err("تیکت پیدا نشد.",404);if(ticket.status==="closed")return err("این تیکت بسته شده.",409);
     const now=Date.now();await env.DB.batch([env.DB.prepare("INSERT INTO ticket_messages(ticket_id,sender_id,sender_type,message,created_at) VALUES(?,?,'user',?,?)").bind(id,uid,message,now),env.DB.prepare("UPDATE tickets SET status='open',updated_at=? WHERE id=?").bind(now,id)]);
-    for(const adminId of (env.ADMIN_IDS||"").split(",").map(x=>x.trim()).filter(Boolean))await I.sendMessage(env,adminId,`✉️ پیام جدید تیکت #${id}\nکاربر: ${uid}\n\n${message}`).catch(()=>{});
+    for(const adminId of (env.ADMIN_IDS||"").split(",").map(x=>x.trim()).filter(Boolean))await I.sendMessage(env,adminId,`✉️ پیام جدید تیکت #${id}\nکاربر: ${uid}\n\n${message}`,adminTicketButtons(id)).catch(()=>{});
     return json({ok:true});
   }
 
