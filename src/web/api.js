@@ -1,6 +1,7 @@
 import { userTicketButtons } from "../tickets.js";
 import { DEFAULT_REMINDERS } from "../reengage.js";
 import { newSecret, topupLimits } from "../pay.js";
+import { compile, parsePlugins } from "../plugins.js";
 /**
  * پنل وب مدیریت ربات — API + صفحه
  * مسیرها: /panel (صفحه)، /panel/login?t= (لینک ورود از ربات)، /api/* (JSON)
@@ -677,6 +678,29 @@ R("GET", "/api/settings", async ({ env, I }) => {
 });
 
 const TG_HTML_OK = /^(?:[^<]|<\/?(?:b|strong|i|em|u|ins|s|strike|del|code|pre|a(?: href="[^"]*")?|tg-spoiler|blockquote)>)*$/;
+R("GET", "/api/plugins", async ({ env, I }) => json({ ok: true, plugins: parsePlugins(await I.getSetting(env, "plugins", "[]")) }));
+R("POST", "/api/plugins", async ({ env, body, I }) => {
+  const b = await body();
+  // رمز دوباره پرسیده میشه: نشست دزدیده‌شده نباید بتونه کد اجرا کنه
+  const okPw = env.PANEL_PASSWORD ? await safeEqual(env, str(b.password, 200), env.PANEL_PASSWORD) : env.PANEL_PASSWORD_HASH ? await verifyPassword(str(b.password, 200), env.PANEL_PASSWORD_HASH) : false;
+  if (!okPw) return err("رمز پنل اشتباهه.", 403);
+  const list = parsePlugins(await I.getSetting(env, "plugins", "[]"));
+  const i = list.findIndex((x) => x.id === b.id);
+  const id = i >= 0 ? b.id : randHex(4);
+  if (b.remove) {
+    if (i >= 0) list.splice(i, 1);
+  } else {
+    const code = str(b.code, 20000);
+    try { compile(code); } catch (e) { return err(`خطای کد: ${String(e?.message || e).slice(0, 200)}`); }
+    const item = { id, name: str(b.name, 40).trim() || "قابلیت", code, enabled: !!b.enabled };
+    if (i >= 0) list[i] = item;
+    else if (list.length >= 20) return err("حداکثر ۲۰ قابلیت.");
+    else list.push(item);
+  }
+  await I.setSetting(env, "plugins", JSON.stringify(list));
+  return json({ ok: true, id: b.remove ? "" : id });
+});
+
 R("POST", "/api/settings", async ({ env, body, I, session }) => {
   const b = await body();
   let menuToggle = null; // اگه وضعیت مینی‌اپ عوض شد، دکمه‌ی منوی تلگرام هم به‌روز میشه

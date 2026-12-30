@@ -16,6 +16,7 @@ import { runReminders } from "./reengage.js";
 import { LANGS, pairsFor, toPersian, parseLinks } from "./i18n.js";
 import { translatePayload, sourceOf } from "./translate.js";
 import { railwayStatus, lastChanceBackup, railwayToken } from "./railway.js";
+import { activePlugins, runPlugin, PLUGIN_PAGE } from "./plugins.js";
 import { checkServices, dailyReport, makeOffer, offerPrice, useOffer, ensureExtras } from "./extras.js";
 import { handleTicketCallback, handleTicketMessage, supportButtons } from "./tickets.js";
 import { PANEL_TYPES, hydratePanel, randomId, isIpHost, customPort, panelCreateUser, panelUsage, panelRenew, panelTest, panelFindUser, panelRenewExisting, ownsSubscription, clearPanelCache } from "./panels.js";
@@ -198,6 +199,8 @@ async function tgCall(env, method, payload) {
   if (p && p.reply_markup && STYLED_METHODS.has(method)) {
     const cfg = await loadUiCfg(env);
     let m = styleMarkup(p.reply_markup, cfg);
+    // دکمه‌ی قابلیت‌های دلخواه به آخر منوی اصلی اضافه میشه
+    if (p.reply_markup.keyboard?.[0]?.[0]?._key) m = { ...m, keyboard: [...m.keyboard, ...(await pluginRows(env, (x) => ({ text: x.button })))] };
     if (env.NO_BUTTON_STYLE === "1") m = stripStyle(m);
     p = { ...p, reply_markup: m };
   }
@@ -1312,15 +1315,23 @@ const menuMode = async (env) => {
   return ["both", "inline", "keyboard"].includes(m) ? m : "both";
 };
 // دکمه‌های منو (با همون چیدمان، متن و دکمه‌های خاموشِ تنظیمات) به شکل دکمه‌ی شیشه‌ای
+const pluginHooks = {
+  send: (env, id, text, extra) => sendMessage(env, id, text, extra),
+  isAdmin: (env, id) => isAdmin(env, id),
+  stateGet: (env, k) => stateGet(env, k),
+  stateSet: (env, k, v) => stateSet(env, k, v),
+};
+const pluginRows = async (env, make) => twoColumns((await activePlugins(env, getSetting)).filter((p) => !p.adminOnly).map(make));
 async function menuAsButtons(env, markup) {
   const cfg = await loadUiCfg(env);
-  return styleMarkup(markup, cfg).keyboard.map((row) =>
+  const extra = await pluginRows(env, (p) => ({ text: p.button, callback_data: `pl:${p.id}:` }));
+  return [...styleMarkup(markup, cfg).keyboard.map((row) =>
     row.map((b) => {
       const text = typeof b === "string" ? b : b.text;
       const out = b.web_app ? { text, web_app: b.web_app } : { text, callback_data: `home:${resolveMenuKey(cfg, text)}` };
       return b.style ? { ...out, style: b.style } : out;
     })
-  );
+  ), ...extra];
 }
 // پیام شروع: طبق حالت انتخابی. اگه تلگرام Rich Message رو قبول نکرد، پیام معمولی میره
 async function sendHome(env, chatId, userId, welcome) {
@@ -1606,6 +1617,10 @@ async function handleMessage(env, message) {
   }
 
   if (await ticketInput(env, message, mk)) return;
+  if (!mk && text) {
+    const plugin = (await activePlugins(env, getSetting)).find((p) => p.button === text);
+    if (plugin) return runPlugin(env, plugin, message.from, chatId, pluginHooks);
+  }
 
   // ---------- عکس رسید ----------
   if (message.photo && message.photo.length) {
@@ -3101,6 +3116,14 @@ async function handleCallback(env, cq) {
   if (data.startsWith("home:") && MENU_BY_KEY[data.slice(5)]) {
     await answerCallback(env, cq.id, "");
     await handleMessage(env, { message_id: messageId, chat: cq.message.chat, from: cq.from, text: MENU_BY_KEY[data.slice(5)].label });
+    return;
+  }
+
+  if (data.startsWith("pl:")) {
+    const [, id, ...rest] = data.split(":");
+    const plugin = (await activePlugins(env, getSetting)).find((p) => p.id === id);
+    await answerCallback(env, cq.id, "");
+    if (plugin) await runPlugin(env, plugin, cq.from, chatId, pluginHooks, rest.join(":"));
     return;
   }
 
@@ -4969,6 +4992,7 @@ export default {
 
     // ---------- پنل وب ----------
     if (url.pathname === "/") return Response.redirect(`${url.origin}/panel`, 302);
+    if (url.pathname === "/panel/plugins") return new Response(PLUGIN_PAGE, { headers: { "content-type": "text/html; charset=utf-8", "x-frame-options": "DENY" } });
     if (url.pathname === "/panel" || url.pathname.startsWith("/panel/") || url.pathname.startsWith("/api/")) {
       return handleWeb(request, env, ctx, internals);
     }
