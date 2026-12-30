@@ -1,0 +1,401 @@
+/* ============ محصولات ============ */
+const PT={tab:"products"};
+PAGES.products=async v=>{
+  const [p,c,pn]=await Promise.all([api("/api/products"),api("/api/categories"),api("/api/vpnpanels")]);
+  PT.products=p.rows;PT.cats=c.rows;PT.panels=pn.rows;
+  v.innerHTML=head("محصولات و تعرفه‌ها","پلن‌های فروش، حجم دلخواه، تست رایگان و انبار کانفیگ",`<button class="btn" data-a="catnew">${ic("plus")}دسته‌بندی</button><button class="btn pri" data-a="pnew">${ic("plus")}محصول جدید</button>`)+`
+  <div class="tabs">${[["products","محصولات"],["cats","دسته‌بندی‌ها"]].map(([k,l])=>`<span class="tab ${PT.tab===k?"on":""}" data-a="ptab" data-k="${k}" tabindex="0">${l}</span>`).join("")}</div><div id="pl"></div>`;
+  drawProducts();
+};
+function drawProducts(){
+  const el=$("#pl");if(!el)return;
+  if(PT.tab==="cats"){el.innerHTML=PT.cats.length?`<div class="list">${PT.cats.map(c=>`<div class="it"><div class="main-c"><div class="t">${esc(c.name)}</div><div class="m">${fa(c.products)} محصول · ترتیب ${fa(c.sort_order)}</div></div>${c.enabled?chip("فعال","ok"):chip("غیرفعال","")}<div class="acts"><button class="btn sm" data-a="catedit" data-id="${c.id}">${ic("edit")}ویرایش</button><button class="btn sm bad" data-a="catdel" data-id="${c.id}">${ic("trash")}</button></div></div>`).join("")}</div>`:empty("دسته‌بندی نداری. مثلا «تانل‌دار» و «بدون تانل» بساز.","box");return}
+  el.innerHTML=PT.products.length?`<div class="list">${PT.products.map(p=>{
+    const stock=p.panel_id?chip("تحویل خودکار: "+esc(p.panel_name||"؟"),"vi"):p.custom?"":chip(`انبار: ${fa(p.avail)} آزاد / ${fa(p.used)} فروخته`,p.avail<=3?"er":"ok");
+    return `<div class="it" style="${p.enabled?"":"opacity:.55"}"><div class="main-c"><div class="t">${esc(p.name)} ${p.is_trial?chip("تست رایگان","wa"):""} ${p.custom?chip("حجم دلخواه","vi"):""}</div><div class="m">${p.custom?`${fa(p.custom.min_gb)}–${fa(p.custom.max_gb)} گیگ · ${fa(p.custom.min_days)}–${fa(p.custom.max_days)} روز · هر گیگ ${toman(p.custom.price_per_gb)}`:`${toman(p.price)} · ${fa(p.duration_days)} روز${p.data_limit_gb?` · ${fa(p.data_limit_gb)} گیگ`:p.panel_id?" · نامحدود":""}`}${p.category_name?" · "+esc(p.category_name):""}</div></div>${stock}<div class="acts">${!p.panel_id&&!p.custom?`<button class="btn sm" data-a="pcfg" data-id="${p.id}">${ic("box")}کانفیگ‌ها</button>`:""}<button class="btn sm" data-a="pedit" data-id="${p.id}">${ic("edit")}</button><button class="btn sm bad" data-a="pdel" data-id="${p.id}">${ic("trash")}</button></div></div>`}).join("")}</div>`:empty("هنوز محصولی نساختی.","cart");
+}
+A.ptab=el=>{PT.tab=el.dataset.k;$$(".tab").forEach(t=>t.classList.toggle("on",t===el));drawProducts()};
+function setupWizard(root){
+  const box=$("[data-wizard]",root);if(!box)return;
+  const steps=$$("[data-wstep]",box),labels=$$(".wiz-steps span",box),footer=$(".md-f",root);
+  let at=0;const save=footer?.querySelector("button");
+  const nav=document.createElement("div");nav.className="wiz-nav";
+  nav.innerHTML='<button type="button" class="btn" data-prev>مرحله قبل</button><span class="m" data-count></span><button type="button" class="btn pri" data-next>مرحله بعد</button>';
+  box.append(nav);
+  const render=()=>{steps.forEach((x,i)=>x.hidden=i!==at);labels.forEach((x,i)=>x.classList.toggle("on",i===at));nav.querySelector("[data-prev]").hidden=at===0;nav.querySelector("[data-next]").hidden=at===steps.length-1;nav.querySelector("[data-count]").textContent=`مرحله ${at+1} از ${steps.length}`;if(save)save.hidden=at!==steps.length-1;};
+  nav.querySelector("[data-prev]").onclick=()=>{at=Math.max(0,at-1);render()};
+  nav.querySelector("[data-next]").onclick=()=>{const required=steps[at].querySelectorAll("input[required],select[required],textarea[required]");for(const el of required){if(!el.reportValidity())return}at=Math.min(steps.length-1,at+1);render()};
+  render();
+}
+function productForm(p){
+  p=p||{enabled:1,duration_days:30,price:0,data_limit_gb:0};const cu=p.custom||{min_gb:5,max_gb:200,min_days:30,max_days:365,price_per_gb:2000,price_per_day:0};
+  const panelsOpt=[["","بدون پنل (تحویل دستی از انبار)"],...PT.panels.map(x=>[x.id,x.name+(x.enabled?"":" (غیرفعال)")])];
+  const catOpt=[["","بدون دسته"],...PT.cats.map(x=>[x.id,x.name])];
+  return `<div class="wiz" data-wizard><div class="wiz-steps"><span>۱. مشخصات</span><span>۲. قیمت و حجم</span><span>۳. تحویل و وضعیت</span></div>
+  <section data-wstep="0">${field("نام محصول",inp("name",p.name||"",{ph:"مثلا ۳۰ گیگ یک‌ماهه"}))}${field("توضیحات",`<textarea name="description" style="min-height:70px">${esc(p.description||"")}</textarea>`)}</section>
+  <section data-wstep="1"><div class="sr"><div>حجم دلخواه<small>مشتری گیگ و روز رو خودش انتخاب می‌کنه و قیمت خودکار حساب میشه (حتما به پنل وصل کن)</small></div>${sw("is_custom",!!p.custom)}</div>
+  <div id="pf-fixed" style="margin-top:12px"><div class="row3">${field("قیمت (تومان)",inp("price",p.price,{num:1}))}${field("مدت (روز)",inp("duration_days",p.duration_days,{num:1}))}${field("حجم (گیگ)",inp("data_limit_gb",p.data_limit_gb||0,{num:1}),"فقط پنلی؛ ۰ = نامحدود")}</div></div>
+  <div id="pf-custom" style="margin-top:12px" hidden><div class="row2">${field("حداقل گیگ",inp("min_gb",cu.min_gb,{num:1}))}${field("حداکثر گیگ",inp("max_gb",cu.max_gb,{num:1}))}</div><div class="row2">${field("حداقل روز",inp("min_days",cu.min_days,{num:1}))}${field("حداکثر روز",inp("max_days",cu.max_days,{num:1}))}</div><div class="row2">${field("قیمت هر گیگ",inp("price_per_gb",cu.price_per_gb,{num:1}))}${field("قیمت هر روز",inp("price_per_day",cu.price_per_day||0,{num:1}),"اختیاری")}</div></div></section>
+  <section data-wstep="2"><div class="row2">${field("اتصال به پنل",sel("panel_id",panelsOpt,p.panel_id||""))}${field("دسته‌بندی",sel("category_id",catOpt,p.category_id||""))}</div>
+  <div class="sr"><span>فعال (قابل نمایش برای مشتری)</span>${sw("enabled",p.enabled!==0)}</div>
+  <div class="sr"><div>تست رایگان<small>فقط یک محصول می‌تونه تست رایگان باشه؛ قیمتش رو ۰ بذار</small></div>${sw("is_trial",!!p.is_trial)}</div></section></div>`;
+}
+function openProduct(p){
+  const m=openModal(p?"ویرایش محصول":"محصول جدید",productForm(p),[{t:"ذخیره",c:"pri",f:async c=>{
+    const f=formData(m.root);const b={id:p?.id,name:f.name,description:f.description,enabled:f.enabled,is_trial:f.is_trial,panel_id:f.panel_id||null,category_id:f.category_id||null};
+    if(f.is_custom)b.custom={min_gb:nd(f.min_gb),max_gb:nd(f.max_gb),min_days:nd(f.min_days),max_days:nd(f.max_days),price_per_gb:nd(f.price_per_gb),price_per_day:nd(f.price_per_day||0)};
+    else{b.price=nd(f.price);b.duration_days=nd(f.duration_days);b.data_limit_gb=nd(f.data_limit_gb||0)}
+    await api("/api/products",{method:"POST",body:b});toast("ذخیره شد");c();route()}}],{wide:true});
+  setupWizard(m.root);
+  const t=()=>{const on=$("[name=is_custom]",m.root).checked;$("#pf-fixed",m.root).hidden=on;$("#pf-custom",m.root).hidden=!on;const tr=$("[name=is_trial]",m.root);tr.disabled=on;if(on)tr.checked=false};$("[name=is_custom]",m.root).onchange=t;t();
+}
+A.pnew=()=>openProduct();
+A.pedit=el=>openProduct(PT.products.find(x=>x.id==el.dataset.id));
+A.pdel=async el=>{if(await confirmBox("این محصول و کانفیگ‌های انبارش حذف بشه؟"))await busy(null,async()=>{await api("/api/products/"+el.dataset.id,{method:"DELETE"});toast("حذف شد");route()})};
+A.pcfg=async el=>{
+  const id=el.dataset.id,load=async()=>{const j=await api(`/api/products/${id}/configs`);const box=$("#cl",m.root);box.innerHTML=j.rows.length?`<div class="list">${j.rows.map(r=>`<div class="it" style="padding:6px 10px"><span class="mono m" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:380px">${esc(r.config_text)}</span>${r.is_used?chip("فروخته","")+"":`<button class="btn sm bad" data-del="${r.id}">${ic("trash")}</button>`}</div>`).join("")}</div>`:'<div class="m">انبار خالیه</div>';$$("[data-del]",box).forEach(b=>b.onclick=()=>busy(b,async()=>{await api("/api/configs/"+b.dataset.del,{method:"DELETE"});load()}))};
+  const m=openModal("انبار کانفیگ",`${field("افزودن کانفیگ (هر خط یک کانفیگ)",`<textarea name="t" class="mono" style="min-height:110px" placeholder="vless://...\nvless://..."></textarea>`)}<button class="btn pri" data-add>${ic("plus")}افزودن به انبار</button><h3 style="font-size:14px;margin:18px 0 8px">موجودی (۲۰۰ مورد اول)</h3><div id="cl">${skel(1)}</div>`,[],{wide:true});
+  $("[data-add]",m.root).onclick=e=>busy(e.currentTarget,async()=>{const r=await api(`/api/products/${id}/configs`,{method:"POST",body:{text:$("[name=t]",m.root).value}});$("[name=t]",m.root).value="";toast(fa(r.added)+" کانفیگ اضافه شد");load()});
+  load();
+};
+function catModal(c){const m=openModal(c?"ویرایش دسته":"دسته‌بندی جدید",field("نام",inp("name",c?.name||"",{ph:"مثلا 🚇 تانل‌دار"}))+field("ترتیب نمایش",inp("sort_order",c?.sort_order||0,{num:1}))+`<div class="sr"><span>فعال</span>${sw("enabled",c?c.enabled!==0:true)}</div>`,[{t:"ذخیره",c:"pri",f:async cl=>{const f=formData(m.root);await api("/api/categories",{method:"POST",body:{id:c?.id,name:f.name,sort_order:nd(f.sort_order),enabled:f.enabled}});toast("ذخیره شد");cl();PT.tab="cats";route()}}])}
+A.catnew=()=>catModal();A.catedit=el=>catModal(PT.cats.find(x=>x.id==el.dataset.id));
+A.catdel=async el=>{if(await confirmBox("دسته حذف بشه؟ محصولاتش حذف نمیشن و «بدون دسته» میشن."))await busy(null,async()=>{await api("/api/categories/"+el.dataset.id,{method:"DELETE"});toast("حذف شد");PT.tab="cats";route()})};
+
+/* ============ پنل‌های VPN ============ */
+PAGES.panels=async v=>{
+  const j=await api("/api/vpnpanels");PT.panels=j.rows;PT.ptypes=j.types;
+  v.innerHTML=head("پنل‌های VPN","اتصال به Marzban، PasarGuard و 3x-ui برای ساخت خودکار سرویس",`<button class="btn pri" data-a="vpnew">${ic("plus")}پنل جدید</button>`)+
+  `<div class="note" style="margin-bottom:14px">برای هر پنل یک ادمین جدا بساز، نه ادمین اصلی. روی Cloudflare آدرس پنل باید دامنه با SSL باشه؛ IP خام کار نمی‌کنه.</div>`+
+  (j.rows.length?`<div class="grid g2">${j.rows.map(p=>`<div class="card"><div style="display:flex;gap:10px;align-items:center;margin-bottom:8px"><div class="logo" style="width:38px;height:38px;border-radius:11px">${ic("server")}</div><div style="flex:1;min-width:0"><div class="t" style="font-weight:700">${esc(p.name)}</div><div class="m mono" style="color:var(--mut);font-size:12px;overflow:hidden;text-overflow:ellipsis">${esc(p.base_url)}</div></div>${p.enabled?chip("فعال","ok"):chip("غیرفعال","")}</div><div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px">${chip(esc(j.types[p.type]||p.type),"vi")}${chip(fa(p.products)+" محصول","")}${p.has_token?chip("توکن API",""):""}</div><div class="acts" style="display:flex;gap:6px"><button class="btn sm ok" data-a="vptest" data-id="${p.id}">${ic("plug")}تست اتصال</button><button class="btn sm" data-a="vpedit" data-id="${p.id}">${ic("edit")}ویرایش</button><button class="btn sm bad" data-a="vpdel" data-id="${p.id}">${ic("trash")}</button></div></div>`).join("")}</div>`:`<div class="card">${empty("هنوز پنلی وصل نکردی.","server")}</div>`);
+};
+function vpForm(p){
+  p=p||{type:"marzban",enabled:1,extra:{}};const x=p.extra||{};
+  return `<div class="wiz" data-wizard><div class="wiz-steps"><span>۱. نوع و آدرس</span><span>۲. دسترسی</span><span>۳. تنظیمات</span></div>
+  <section data-wstep="0"><div class="row2">${field("نوع پنل",p.id?`<input type="text" value="${esc(PT.ptypes[p.type])}" disabled><input type="hidden" name="type" value="${p.type}">`:sel("type",Object.entries(PT.ptypes),p.type))}${field("نام",inp("name",p.name||"",{ph:"مثلا هتزنر آلمان"}))}</div>
+  ${field("آدرس پنل",inp("base_url",p.base_url||"",{ph:"https://panel.example.com",dir:"ltr"}),"سنایی: آدرس کامل با مسیر مخفی")}</section>
+  <section data-wstep="1"><div class="row2">${field("یوزرنیم",inp("username",p.username||"",{dir:"ltr"}))}${field("پسورد",inp("password","",{type:"password",ph:p.id&&p.has_password?"بدون تغییر":""}))}</div>
+  ${field("آدرس ساب",inp("sub_base",x.sub_base||"",{dir:"ltr",ph:"https://sub.example.com:2096/sub"}),"سنایی: الزامی. بقیه: اختیاری")}</section>
+  <section data-wstep="2"><div class="row2" data-t="marzban">${field("پروتکل‌ها",inp("protocols",(x.protocols||[]).join(","),{dir:"ltr",ph:"vless,vmess"}),"پیش‌فرض vless")}${field("flow",inp("flow",x.flow||"",{dir:"ltr",ph:"xtls-rprx-vision"}),"برای Reality")}</div>
+  <div data-t="pasarguard">${field("آیدی گروه‌ها",inp("group_ids",(x.group_ids||[]).join(","),{dir:"ltr",ph:"1,2"}),"خالی = همه‌ی گروه‌ها")}</div>
+  <div data-t="sanaei">${field("آیدی اینباند",inp("inbound_id",x.inbound_id||"",{num:1}))}${field("توکن API (اختیاری)",inp("api_token","",{type:"password",ph:p.has_token?"بدون تغییر":""}))}</div>
+  <div class="sr"><span>فعال</span>${sw("enabled",p.enabled!==0)}</div></section></div>`;
+}
+function openVp(p){
+  const m=openModal(p?"ویرایش پنل":"پنل جدید",vpForm(p),[{t:"ذخیره",c:"pri",f:async c=>{
+    const f=formData(m.root);await api("/api/vpnpanels",{method:"POST",body:{id:p?.id,type:f.type,name:f.name,base_url:f.base_url,username:f.username,password:f.password,api_token:f.api_token,enabled:f.enabled,extra:{sub_base:f.sub_base,flow:f.flow,protocols:f.protocols,group_ids:f.group_ids,inbound_id:nd(f.inbound_id)}}});
+    toast("ذخیره شد");c();route()}}],{wide:true});
+  setupWizard(m.root);
+  const t=()=>{const ty=$("[name=type]",m.root).value;$$("[data-t]",m.root).forEach(e=>{e.hidden=e.dataset.t!==ty})};
+  t();$("[name=type]",m.root).onchange=t;
+}
+A.vpnew=()=>openVp();A.vpedit=el=>openVp(PT.panels.find(x=>x.id==el.dataset.id));
+A.vpdel=async el=>{if(await confirmBox("پنل حذف بشه؟ محصولات متصل بهش «بدون پنل» میشن."))await busy(null,async()=>{await api("/api/vpnpanels/"+el.dataset.id,{method:"DELETE"});toast("حذف شد");route()})};
+A.vptest=el=>busy(el,async()=>{const r=await api(`/api/vpnpanels/${el.dataset.id}/test`,{method:"POST"});toast("✅ "+r.message)});
+
+/* ============ بهینه‌ساز و مصرف ============ */
+PAGES.usage=async v=>{
+  const u=await api("/api/usage"),o=u.optimizer,tot=o.memHit+o.kvHit+o.dbLoad,hit=tot?Math.round((o.memHit+o.kvHit)/tot*100):0;
+  let h=head("بهینه‌ساز و مصرف",u.runtime==="railway"?"منابع سرور Railway و صف درخواست‌ها":"مصرف Worker، KV و D1 کلادفلر",`<button class="btn" data-a="usagefresh">${ic("refresh")}تازه‌سازی</button>`);
+  h+=`<div class="grid g2"><div class="card"><h3>${ic("bolt")}کش تنظیمات (بهینه‌ساز)</h3><div class="grid g2" style="align-items:center">${ring(hit,"نرخ برخورد کش",fa(o.memHit+o.kvHit)+" از "+fa(tot)+" خواندن","#c084fc")}<dl class="kv"><dt>بارگذاری از دیتابیس</dt><dd>${fa(o.dbLoad)}</dd><dt>خواندن از KV</dt><dd>${fa(o.kvHit)}</dd><dt>نوشتن در KV</dt><dd>${fa(o.kvWrite)}</dd><dt>خطای KV</dt><dd>${fa(o.kvErr)}</dd><dt>ابطال کش</dt><dd>${fa(o.invalidations)}</dd></dl></div>
+  <p class="pd" style="margin:12px 0">همه‌ی تنظیمات با «یک» کوئری خونده و ۱۵ ثانیه توی حافظه نگه‌داشته میشه؛ ${u.kvBound?"یک نسخه‌ی مشترک هم توی KV هست و فقط موقع تغییر تنظیمات نوشته میشه.":"KV وصل نیست و کش فقط توی حافظه‌ست."} آمار از آخرین راه‌اندازی Worker شمرده میشه.</p><button class="btn" data-a="cacheclear">پاک‌کردن کش</button></div>`;
+  if(u.runtime==="railway"){const n=u.node||{},z=n.optimizer||{};
+    h+=`<div class="card"><h3>${ic("server")}سرور Railway</h3><dl class="kv"><dt>آپ‌تایم</dt><dd>${dur(n.uptime||0)}</dd><dt>حافظه (RSS)</dt><dd>${bytes(n.rss)}</dd><dt>Heap</dt><dd>${bytes(n.heapUsed)} / ${bytes(n.heapTotal)}</dd><dt>بار CPU</dt><dd>${(n.load||0).toFixed(2)} (${fa(n.cpus)} هسته)</dd><dt>دیتابیس SQLite</dt><dd>${bytes(n.dbBytes)}</dd><dt>فضای Volume</dt><dd>${n.disk?bytes(n.disk.free)+" آزاد از "+bytes(n.disk.total):"—"}</dd><dt>Node</dt><dd>${esc(n.node)}</dd><dt>سرویس</dt><dd>${esc(n.railway?.service||"—")} · ${esc(n.railway?.region||"—")}</dd></dl>${n.persistent?"":'<div class="warn" style="margin-top:10px">Volume وصل نیست؛ با هر دیپلوی دیتابیس پاک میشه. یک Volume روی <span class="mono">/data</span> بساز.</div>'}</div>
+    </div><div class="grid g2" style="margin-top:16px"><div class="card"><h3>${ic("send")}بهینه‌ساز درخواست‌های خروجی</h3><dl class="kv"><dt>درخواست‌های خروجی</dt><dd>${fa(z.outbound)}</dd><dt>ارسال به تلگرام</dt><dd>${fa(z.tgSent)}</dd><dt>تلاش مجدد بعد از 429</dt><dd>${fa(z.tg429)}</dd><dt>انتظار در صف نرخ</dt><dd>${fa(z.tgQueued)}</dd><dt>ادغام GET های هم‌زمان</dt><dd>${fa(z.coalesced)}</dd><dt>تایم‌اوت</dt><dd>${fa(z.timeouts)}</dd></dl><p class="pd" style="margin-top:10px">سقف نرخ ~۲۵ پیام در ثانیه و فاصله‌ی کوتاه برای هر چت؛ روی خطای Flood تلگرام خودکار صبر و دوباره ارسال می‌کنه.</p></div>
+    <div class="card"><h3>${ic("users")}آپدیت‌های ورودی و KV</h3><dl class="kv"><dt>آپدیت دریافتی</dt><dd>${fa(z.updates)}</dd><dt>تکراری حذف‌شده</dt><dd>${fa(z.dupes)}</dd><dt>حداکثر صف هم‌زمان</dt><dd>${fa(z.queueMax)}</dd><dt>کلیدهای KV</dt><dd>${fa(n.kv?.keys)}</dd><dt>KV خواندن / نوشتن</dt><dd>${fa(n.kv?.reads)} / ${fa(n.kv?.writes)}</dd><dt>برخورد حافظه‌ی KV</dt><dd>${fa(n.kv?.memHits)}</dd></dl><p class="pd" style="margin-top:10px">هر کاربر صف ترتیبی داره (جلوگیری از تداخل مراحل)، و آپدیت تکراری تلگرام دوبار اجرا نمیشه.</p></div></div>`;
+  } else {
+    h+=`<div class="card"><h3>${ic("db")}داده‌های ربات</h3><dl class="kv">${Object.entries(u.tables||{}).map(([k,n])=>`<dt>${k}</dt><dd>${fa(n)}</dd>`).join("")}</dl></div></div>`;
+    const c=u.cf;
+    if(!c){h+=`<div class="card" style="margin-top:16px"><h3>${ic("cloud")}اتصال به آمار کلادفلر</h3><p class="pd" style="margin-bottom:12px">برای دیدن مصرف روزانه‌ی Worker، KV و D1 (و درصد نسبت به سقف پلن رایگان) یک توکن فقط‌خواندنی لازمه:</p><ol class="steps"><li>داشبورد کلادفلر ← My Profile ← API Tokens ← Create Token ← Custom token با دسترسی <b>Account ← Account Analytics ← Read</b>.</li><li>در ترمینال: <div class="code" style="margin-top:6px">wrangler secret put CF_API_TOKEN\nwrangler secret put CF_ACCOUNT_ID</div></li><li>در <span class="mono">wrangler.toml</span> بخش <span class="mono">[vars]</span> مقدار <span class="mono">D1_DATABASE_ID</span> و (اگه KV داری) <span class="mono">KV_NAMESPACE_ID</span> رو بذار و دوباره <span class="mono">wrangler deploy</span> بزن.</li></ol></div>`}
+    else{const L=c.limits,w=c.worker,k=c.kv,d=c.d1;
+      h+=`<div class="grid g3" style="margin-top:16px">
+      <div class="card"><h3>${ic("cloud")}Worker امروز</h3>${w?`${ring(pct(w.today.requests,L.workerRequestsDay),"درخواست",fa(w.today.requests)+" از "+fa(L.workerRequestsDay))}<dl class="kv" style="margin-top:12px"><dt>خطا</dt><dd>${fa(w.today.errors)}</dd><dt>Subrequest</dt><dd>${fa(w.today.subrequests)}</dd><dt>CPU میانه / P99</dt><dd>${w.cpuP50!=null?(w.cpuP50/1000).toFixed(1):"—"} / ${w.cpuP99!=null?(w.cpuP99/1000).toFixed(1):"—"} ms</dd><dt>۷ روز اخیر</dt><dd>${fa(w.week.requests)} درخواست</dd></dl>`:err_(c.errors.worker)}</div>
+      <div class="card"><h3>${ic("bolt")}KV امروز</h3>${k?`${ring(pct(k.today.read,L.kvReadsDay),"خواندن",fa(k.today.read)+" از "+fa(L.kvReadsDay))}<dl class="kv" style="margin-top:12px"><dt>نوشتن</dt><dd>${fa(k.today.write)} از ${fa(L.kvWritesDay)}</dd><dt>حذف / لیست</dt><dd>${fa(k.today.delete)} / ${fa(k.today.list)}</dd><dt>حجم</dt><dd>${bytes(k.bytes)}</dd><dt>تعداد کلید</dt><dd>${fa(k.keys)}</dd></dl>`:err_(c.errors.kv,"KV_NAMESPACE_ID ست نشده یا KV وصل نیست")}</div>
+      <div class="card"><h3>${ic("db")}D1 امروز</h3>${d?`${ring(pct(d.today.rowsRead,L.d1RowsReadDay),"ردیف خوانده‌شده",fa(d.today.rowsRead)+" از "+fa(L.d1RowsReadDay))}<dl class="kv" style="margin-top:12px"><dt>ردیف نوشته‌شده</dt><dd>${fa(d.today.rowsWritten)} از ${fa(L.d1RowsWrittenDay)}</dd><dt>کوئری خواندن / نوشتن</dt><dd>${fa(d.today.readQueries)} / ${fa(d.today.writeQueries)}</dd><dt>حجم دیتابیس</dt><dd>${bytes(d.bytes)}</dd></dl>`:err_(c.errors.d1,"D1_DATABASE_ID ست نشده")}</div></div>
+      <p class="pd" style="margin-top:10px">آمار کلادفلر بر اساس UTC و با چند دقیقه تاخیره؛ هر ۵ دقیقه یک‌بار گرفته میشه (آخرین دریافت: ${ago(c.at)}). سقف‌ها مربوط به پلن رایگانه.</p>`}
+  }
+  v.innerHTML=h+(u.runtime==="railway"?"":"");
+};
+const err_=(e,fallback="")=>`<div class="warn">${esc(e||fallback||"داده‌ای نیست")}</div>`;
+A.usagefresh=el=>busy(el,async()=>{await api("/api/usage?fresh=1&lite=1");await route()});
+A.cacheclear=el=>busy(el,async()=>{await api("/api/cache/clear",{method:"POST"});toast("کش پاک شد");route()});
+
+/* ============ بکاپ و بازیابی ============ */
+const BK_ORDER=["settings","categories","panels","products","configs","users","orders","referrals","channels","exit_logs","ext_services","state"];
+function saveBlob(blob,name){const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=name;document.body.append(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},2000)}
+const stamp=()=>new Date().toISOString().slice(0,16).replace(/[:T]/g,"-");
+async function downloadBackup(onp,log=true){
+  const meta=await api("/api/backup/meta");const out={format:"vpnbot-backup",version:1,created_at:Date.now(),runtime:meta.runtime,tables:{}};let done=0;const total=meta.tables.reduce((n,t)=>n+t.rows,0)||1;
+  for(const t of meta.tables){const rows=[];let cols=[];for(let off=0;;off+=500){const j=await api(`/api/backup/table?name=${t.name}&offset=${off}&limit=500`);cols=j.columns;rows.push(...j.rows);done+=j.rows.length;onp&&onp(done/total,t.name);if(j.done)break}out.tables[t.name]={columns:cols,rows}}
+  saveBlob(new Blob([JSON.stringify(out)],{type:"application/json"}),`vpnbot-backup-${stamp()}.json`);
+  if(log)api("/api/backup/log",{method:"POST",body:{action:"download",kind:"json"}}).catch(()=>{});
+  toast("بکاپ دانلود شد");return out;
+}
+async function downloadSql(){
+  const r=await fetch("/api/backup/sql",{credentials:"same-origin"});
+  if(!r.ok){let m="خطا در ساخت بکاپ";try{m=(await r.json()).error||m}catch{}throw new Error(m)}
+  saveBlob(await r.blob(),`backup-${stamp()}.sql.gz`);api("/api/backup/log",{method:"POST",body:{action:"download",kind:"sql"}}).catch(()=>{});toast("بکاپ SQL دانلود شد");
+}
+PAGES.backup=async v=>{
+  const meta=await api("/api/backup/meta"),node=meta.runtime==="railway";
+  v.innerHTML=head("بکاپ و بازیابی",`همه‌ی داده‌های ربات (کاربران، سفارش‌ها، محصولات، پنل‌ها و تنظیمات) — ${node?"SQLite":"D1"}`)+`
+  <div class="grid g2"><div class="card"><h3>${ic("down")}گرفتن بکاپ</h3>
+    <div class="list" style="margin-bottom:12px"><div class="it"><div class="main-c"><div class="t">فایل JSON</div><div class="m">از همین صفحه روی هر پلتفرمی (Cloudflare یا Railway) قابل بازیابیه</div></div><button class="btn sm pri" data-a="bkdl">${ic("down")}دانلود</button></div>
+    <div class="it"><div class="main-c"><div class="t">فایل SQL فشرده (.sql.gz)</div><div class="m">همون فرمت بکاپ شبانه‌ی ربات؛ با wrangler یا import-sql هم قابل بازیابیه</div></div><button class="btn sm" data-a="bksql">${ic("down")}دانلود</button></div>
+    <div class="it"><div class="main-c"><div class="t">ارسال به تلگرام</div><div class="m">به تاپیک «💾 بکاپ» گروه گزارش (یا پیوی ادمین‌ها اگه گروه وصل نیست)</div></div><button class="btn sm" data-a="bktg">${ic("send")}ارسال</button></div></div>
+    <div class="bar" id="bkbar" hidden><i style="width:0"></i></div>
+    <div class="note">بکاپ شبانه خودکاره (ساعت ۰۰:۰۰ تهران) و داخل تاپیک «💾 بکاپ» گروه گزارش میاد.${node?` آخرین بکاپ شبانه: <b>${meta.nightly?dt(meta.nightly):"هنوز انجام نشده"}</b>`:""} فایل‌ها شامل رمز پنل‌های VPN هم هستن؛ جای امن نگهشون دار.</div></div>
+  <div class="card"><h3>${ic("up")}بازیابی از فایل بکاپ</h3><div class="drop" id="drop" tabindex="0">فایل بکاپ (<span class="mono">.json</span> یا <span class="mono">.sql / .sql.gz</span>) رو اینجا بنداز یا کلیک کن<input type="file" id="bkfile" accept=".json,.sql,.gz,application/json,application/gzip" hidden></div><div id="rs" style="margin-top:12px"></div></div></div>
+  <div class="card" style="margin-top:16px"><h3>${ic("db")}محتوای فعلی</h3><dl class="kv">${meta.tables.map(t=>`<dt>${t.name==="state"?"state (نام سرویس‌ها)":t.name}</dt><dd>${fa(t.rows)} ردیف</dd>`).join("")}</dl></div>`;
+  const drop=$("#drop"),inpf=$("#bkfile");drop.onclick=()=>inpf.click();drop.onkeydown=e=>{if(e.key==="Enter")inpf.click()};
+  drop.ondragover=e=>{e.preventDefault();drop.classList.add("on")};drop.ondragleave=()=>drop.classList.remove("on");drop.ondrop=e=>{e.preventDefault();drop.classList.remove("on");if(e.dataTransfer.files[0])readBackup(e.dataTransfer.files[0])};inpf.onchange=()=>inpf.files[0]&&readBackup(inpf.files[0]);
+};
+A.bkdl=el=>busy(el,async()=>{const b=$("#bkbar");b.hidden=false;await downloadBackup(p=>{$("i",b).style.width=p*100+"%"});setTimeout(()=>b.hidden=true,1200)});
+A.bksql=el=>busy(el,downloadSql);
+A.bktg=el=>busy(el,async()=>{await api("/api/backup/telegram",{method:"POST"});toast("بکاپ ارسال شد")});
+async function readBackup(file){
+  const buf=new Uint8Array(await file.arrayBuffer());
+  const isGz=buf.length>2&&buf[0]===0x1f&&buf[1]===0x8b,isSql=isGz||/\.sql(\.gz)?$/i.test(file.name);
+  if(isSql)return readSqlBackup(file,buf);
+  let d;try{d=JSON.parse(new TextDecoder().decode(buf))}catch{return toast("فایل JSON یا SQL معتبر نیست","er")}
+  if(d.format!=="vpnbot-backup"||!d.tables)return toast("این فایل بکاپ این ربات نیست","er");
+  const names=BK_ORDER.filter(n=>d.tables[n]);
+  $("#rs").innerHTML=`<div class="note"><b>${esc(file.name)}</b> · ${dt(d.created_at)} · ${d.runtime==="railway"?"Railway":"Cloudflare"}</div><dl class="kv" style="margin:10px 0">${names.map(n=>`<dt>${n}</dt><dd>${fa(d.tables[n].rows.length)} ردیف</dd>`).join("")}</dl>
+  ${field("روش بازیابی",sel("mode",[["replace","جایگزینی کامل (داده‌های فعلی پاک میشن)"],["merge","ادغام (ردیف‌های هم‌شناسه بازنویسی میشن)"]],"replace"))}
+  <div class="warn" style="margin-bottom:10px">قبل از شروع، یک بکاپ ایمنی از وضعیت فعلی دانلود میشه. تا پایان کار این صفحه رو نبند.</div>
+  <div class="bar" id="rbar" hidden><i style="width:0"></i></div><div class="pd" id="rtxt" style="margin:6px 0"></div><button class="btn bad" id="rgo">${ic("up")}شروع بازیابی</button>`;
+  $("#rgo").onclick=async e=>{
+    if(!await confirmBox("بازیابی شروع بشه؟ این کار داده‌های فعلی رو تغییر میده.","شروع بازیابی"))return;
+    await busy(e.currentTarget,async()=>{
+      const mode=$("[name=mode]").value;$("#rtxt").textContent="گرفتن بکاپ ایمنی...";await downloadBackup(null,false);
+      $("#rbar").hidden=false;const total=names.reduce((n,k)=>n+Math.max(1,Math.ceil(d.tables[k].rows.length/100)),0);let step=0;
+      for(const n of names){const t=d.tables[n],rows=t.rows;$("#rtxt").textContent=`در حال بازیابی ${n}...`;
+        for(let i=0;i===0||i<rows.length;i+=100){await api("/api/restore",{method:"POST",body:{table:n,columns:t.columns,rows:rows.slice(i,i+100),first:i===0,mode}});step++;$("i",$("#rbar")).style.width=step/total*100+"%"}}
+      await api("/api/restore/finish",{method:"POST",body:{mode,tables:names.length,rows:names.reduce((n,k)=>n+d.tables[k].rows.length,0)}});$("#rtxt").textContent="";toast("بازیابی کامل شد ✅");route()});
+  };
+}
+function readSqlBackup(file,buf){
+  if(ME.runtime!=="railway"){$("#rs").innerHTML=`<div class="warn">بازیابی فایل SQL از پنل فقط روی Railway ممکنه. روی Cloudflare یا از «فایل JSON» استفاده کن، یا این دستور رو بزن:<div class="code" style="margin-top:8px">wrangler d1 execute config-sales-bot-db --remote --file=./${esc(file.name.replace(/\.gz$/i,""))}</div>(فایل .gz رو اول از حالت فشرده دربیار)</div>`;return}
+  $("#rs").innerHTML=`<div class="note"><b>${esc(file.name)}</b> · ${bytes(buf.length)} · دامپ SQL</div><div class="warn" style="margin:10px 0">ردیف‌های فایل روی داده‌های فعلی نوشته میشن (هم‌شناسه‌ها بازنویسی میشن)؛ چیزی پاک نمیشه. قبلش یک بکاپ SQL ایمنی دانلود میشه.</div><div class="pd" id="rtxt" style="margin:6px 0"></div><button class="btn bad" id="rgo">${ic("up")}شروع بازیابی</button>`;
+  $("#rgo").onclick=async e=>{
+    if(!await confirmBox("بازیابی شروع بشه؟","شروع بازیابی"))return;
+    await busy(e.currentTarget,async()=>{
+      $("#rtxt").textContent="گرفتن بکاپ ایمنی...";const sr=await fetch("/api/backup/sql",{credentials:"same-origin"});if(sr.ok)saveBlob(await sr.blob(),`safety-${stamp()}.sql.gz`);
+      $("#rtxt").textContent="در حال بازیابی...";
+      const r=await fetch("/api/restore/sql",{method:"POST",headers:{"x-panel":"1"},body:buf,credentials:"same-origin"});const j=await r.json().catch(()=>({ok:false,error:"پاسخ نامعتبر"}));
+      if(!j.ok)throw new Error(j.error||"خطا در بازیابی");
+      $("#rtxt").textContent="";$("#rs").innerHTML=`<div class="note">بازیابی کامل شد ✅</div><dl class="kv" style="margin-top:10px">${Object.entries(j.restored).map(([k,v])=>`<dt>${esc(k)}</dt><dd>${typeof v==="number"?fa(v)+" ردیف":esc(v)}</dd>`).join("")}</dl>`;toast("بازیابی کامل شد ✅")});
+  };
+}
+
+/* ============ سیستم و استقرار ============ */
+PAGES.system=async v=>{
+  const s=await api("/api/system"),inf=await api("/api/install/info"),w=s.webhook,e=s.env;
+  const ck=(ok,label,hint="")=>`<div class="sr"><div>${label}${hint?`<small>${hint}</small>`:""}</div>${ok?chip("تنظیم شده","ok"):chip("ندارد","er")}</div>`;
+  v.innerHTML=head("سیستم و استقرار","وضعیت ربات، وبهوک و راهنمای استقرار روی Cloudflare و Railway")+`
+  <div class="grid g2"><div class="card"><h3>${ic("send")}ربات و وبهوک</h3><dl class="kv"><dt>ربات</dt><dd>${s.bot?"@"+esc(s.bot.username):"توکن نامعتبر؟"}</dd><dt>اجرا روی</dt><dd>${s.runtime==="railway"?"Railway":"Cloudflare Workers"}</dd>${s.mode?`<dt>حالت دریافت آپدیت</dt><dd>${esc(s.mode)}</dd>`:""}<dt>آدرس عمومی</dt><dd class="mono" style="font-size:12px">${esc(s.origin||"—")}</dd><dt>نسخه پنل</dt><dd>${esc(s.version)}</dd></dl>
+    <div style="margin:12px 0">${w?(w.url_set?(w.matches?chip("وبهوک درسته","ok"):chip("وبهوک روی آدرس دیگه‌ایه","wa")):chip("وبهوک تنظیم نیست","er")):chip("وضعیت نامشخص","er")} ${w&&w.pending?chip(fa(w.pending)+" آپدیت در صف","wa"):""}</div>${w?.last_error?`<div class="warn" style="margin-bottom:10px">آخرین خطای تلگرام (${ago(w.last_error_at)}): <span class="mono">${esc(w.last_error)}</span></div>`:""}
+    ${s.mode&&s.mode!=="webhook"?`<div class="note" style="margin-bottom:10px">ربات در حالت <b>${esc(s.mode)}</b> اجرا میشه و وبهوک لازم نیست (با <span class="mono">BOT_MODE=webhook</span> عوضش کن).</div>`:""}<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn pri" data-a="whset" ${s.mode&&s.mode!=="webhook"?"disabled":""}>${ic("plug")}تنظیم وبهوک روی این آدرس</button><button class="btn bad" data-a="whdel">حذف وبهوک</button></div></div>
+  <div class="card"><h3>${ic("shield")}متغیرهای محیطی</h3>${ck(e.BOT_TOKEN,"BOT_TOKEN")}${ck(e.ADMIN_IDS,"ADMIN_IDS",e.ADMIN_IDS?fa(e.ADMIN_IDS)+" ادمین":"")}${ck(e.WEBHOOK_SECRET,"WEBHOOK_SECRET")}${ck(e.PANEL_PASSWORD,"PANEL_PASSWORD","ورود با رمز (اختیاری)")}${ck(e.KV,"KV","کش مشترک تنظیمات (اختیاری)")}${s.runtime==="cloudflare"?ck(e.CF_API_TOKEN&&e.CF_ACCOUNT_ID,"CF_API_TOKEN + CF_ACCOUNT_ID","آمار مصرف کلادفلر (اختیاری)"):""}</div></div>
+  <div class="grid g2" style="margin-top:16px"><div class="card"><h3>${ic("cloud")}استقرار روی Cloudflare</h3><ol class="steps"><li>D1 بساز و <span class="mono">database_id</span> رو در <span class="mono">wrangler.toml</span> بذار.</li><li>در <span class="mono">[vars]</span> مقدار <span class="mono">INSTALL_CODE</span> رو یک کد دلخواه بذار.</li><li><div class="code">wrangler deploy</div></li><li>آدرس Worker + <span class="mono">/install</span> رو باز کن؛ ویزارد توکن، ادمین و رمز رو می‌گیره و وب‌هوک رو خودش ست می‌کنه.</li></ol></div>
+  <div class="card"><h3>${ic("server")}استقرار روی Railway</h3><ol class="steps"><li>ریپو رو به GitHub بفرست و در Railway «Deploy from GitHub» بزن.</li><li>یک <b>Volume</b> با مسیر <span class="mono">/data</span> وصل کن و یک دامنه‌ی عمومی بساز.</li><li>آدرس دامنه + <span class="mono">/install</span> رو باز کن. «کد نصب» توی لاگ‌های سرویس چاپ شده (یا خودت متغیر <span class="mono">INSTALL_CODE</span> بذار).</li></ol><div class="note" style="margin-top:12px">برای انتقال بین دو پلتفرم: از «بکاپ و بازیابی» بکاپ بگیر و روی مقصد بازیابی کن. (توکن و رمز داخل بکاپ نمیاد؛ روی مقصد ویزارد نصب رو اجرا کن.)</div></div></div>`;
+v.insertAdjacentHTML("beforeend",`<div class="card" style="margin-top:16px"><h3>${ic("lock")}اتصال و دسترسی</h3>
+  <p class="pd" style="margin-bottom:12px">مقدارهایی که با ویزارد نصب ذخیره شدن اینجا قابل تغییرن. اگه از متغیر محیطی میان، فقط از همون‌جا (Railway Variables / wrangler) عوض میشن.</p>
+  <div class="row3">
+   ${field("آیدی ادمین‌ها "+connChip(inf.sources.ADMIN_IDS),`<input type="text" name="admins" dir="ltr" value="${esc(inf.admins.join(", "))}" ${inf.sources.ADMIN_IDS==="db"?"":"disabled"}>`)}
+   ${field("رمز جدید پنل "+connChip(inf.sources.PANEL_PASSWORD),`<input type="password" name="password" autocomplete="new-password" placeholder="بدون تغییر" ${inf.sources.PANEL_PASSWORD==="db"?"":"disabled"}>`,"حداقل ۸ کاراکتر؛ بعد از تغییر باید دوباره وارد شی")}
+   ${field("توکن جدید ربات "+connChip(inf.sources.BOT_TOKEN),`<input type="password" name="token" dir="ltr" autocomplete="off" placeholder="بدون تغییر" ${inf.sources.BOT_TOKEN==="db"?"":"disabled"}>`,"وب‌هوک برای ربات جدید خودکار ست میشه")}
+  </div><button class="btn pri" id="connsave">${ic("check")}ذخیره</button></div>`);
+  $("#connsave").onclick=el=>busy(el.currentTarget,async()=>{const c=$("#connsave").closest(".card"),b={},f=formData(c);if(!$("[name=admins]",c).disabled&&f.admins.trim()!==inf.admins.join(", "))b.admins=f.admins;if(f.password)b.password=f.password;if(f.token)b.token=f.token;
+    if(!Object.keys(b).length)return toast("چیزی تغییر نکرده");const r=await api("/api/install/update",{method:"POST",body:b});toast("ذخیره شد");if(r.relogin){setTimeout(()=>location.reload(),900)}else route()});
+};
+const connChip=x=>x==="db"?'<span class="chip vi">دیتابیس</span>':x==="env"?'<span class="chip wa">متغیر محیطی</span>':'<span class="chip er">ندارد</span>';
+A.whset=el=>busy(el,async()=>{await api("/api/system/webhook",{method:"POST",body:{action:"set"}});toast("وبهوک تنظیم شد");route()});
+A.whdel=async el=>{if(await confirmBox("وبهوک حذف بشه؟ ربات تا تنظیم دوباره جواب نمیده."))busy(el,async()=>{await api("/api/system/webhook",{method:"POST",body:{action:"delete"}});toast("حذف شد");route()})};
+
+/* ============ تنظیمات ربات ============ */
+const ST={tab:"general",data:null};
+const COLORS=[["primary","آبی"],["success","سبز"],["danger","قرمز"],["none","بدون رنگ"]];
+PAGES.settings=async v=>{
+  ST.data=await api("/api/settings");
+  v.innerHTML=head("تنظیمات ربات","متن‌ها، دکمه‌ها، قوانین، گردونه، کانال‌ها و گروه گزارش")+`<div class="tabs">${[["general","عمومی"],["buttons","دکمه‌ها"],["layout","چیدمان منو"],["miniapp","مینی‌اپ"],["rules","قوانین"],["welcome","خوش‌آمد"],["wheel","گردونه"],["channels","کانال اجباری"],["log","گروه گزارش"]].map(([k,l])=>`<span class="tab ${ST.tab===k?"on":""}" data-a="stab" data-k="${k}" tabindex="0">${l}</span>`).join("")}</div><div id="sb"></div>`;
+  drawSettings();
+};
+A.stab=el=>{ST.tab=el.dataset.k;$$(".tab").forEach(t=>t.classList.toggle("on",t===el));drawSettings()};
+const saveBtn=(f)=>`<button class="btn pri" data-a="ssave" style="margin-top:6px">${ic("check")}ذخیره</button>`;
+let SAVE=null;A.ssave=el=>busy(el,async()=>{const r=await SAVE();if(r&&r.menuButton&&!r.menuButton.ok)toast("ذخیره شد ولی دکمه‌ی منوی تلگرام اعمال نشد: "+r.menuButton.error,"er");else toast("ذخیره شد");ST.data=await api("/api/settings");drawSettings()});
+function drawSettings(){
+  const el=$("#sb"),d=ST.data,s=d.simple;
+  if(ST.tab==="general"){
+    el.innerHTML=`<div class="card"><div class="row2">${field("نام ربات (در پیام خوش‌آمد)",inp("bot_display_name",s.bot_display_name))}${field("درصد کمیسیون زیرمجموعه‌گیری",inp("referral_percent",s.referral_percent,{num:1}))}</div><div class="row2">${field("شماره کارت",inp("card_number",s.card_number,{dir:"ltr"}))}${field("نام صاحب کارت",inp("card_holder",s.card_holder))}</div><h3 style="margin-top:14px">درگاه کارت‌به‌کارت خودکار</h3><div class="sr"><div>درگاه روشن باشه<small>برای کار کردن، «فرستنده‌ی پیامک بانک» باید پر باشه</small></div>${sw("pay_on",d.pay.on)}</div><div class="row2">${field("فرستنده‌ی پیامک بانک",inp("pay_sender",d.pay.sender,{dir:"ltr"}))}${field("واحد مبلغ در پیامک",sel("pay_unit",[["10","ریال"],["1","تومان"]],d.pay.unit))}</div>${field("الگوی پیامک واریز (اختیاری)",inp("pay_pattern",d.pay.pattern,{dir:"ltr"}),"خالی = الگوی پیش‌فرض")}${field("الگوی پیامک برداشت (اختیاری)",inp("pay_debit_pattern",d.pay.debit,{dir:"ltr"}),"خالی = الگوی پیش‌فرض")}<div class="row2">${field("حداقل شارژ کیف پول (تومان)",inp("topup_min",d.pay.min,{num:1,dir:"ltr"}))}${field("حداکثر شارژ کیف پول (تومان)",inp("topup_max",d.pay.max,{num:1,dir:"ltr"}))}</div>${field("Webhook URL (در برنامه‌ی گوشی)",`<input type="text" value="${esc(d.pay.url)}" readonly dir="ltr" onclick="this.select()">`)}${field("Headers (در برنامه‌ی گوشی)",`<input type="text" value="${esc(d.pay.headers)}" readonly dir="ltr" onclick="this.select()">`,"محرمانه‌ست؛ به کسی نده")}${field("Json Payload Template",`<input type="text" value="${esc('{"from":"%from%","text":"%text%"}')}" readonly dir="ltr" onclick="this.select()">`)}<div class="sr"><div>ساخت کلید جدید موقع ذخیره<small>بعدش Headers برنامه‌ی گوشی رو هم عوض کن</small></div>${sw("pay_new_secret",false)}</div>${field("نام درگاه (بالای صفحه‌ی پرداخت)",inp("pay_title",s.pay_title,{ph:"درگاه پرداخت"}))}${field("رنگ اصلی (کارت سرویس و صفحه‌ی پرداخت)",`<input type="color" name="theme_color" value="${esc(s.theme_color||"#8c3ef0")}">`)}${field("تغییر نام‌ها و متن‌های ربات",`<textarea name="text_renames" style="min-height:140px" placeholder="کیف پول = حساب من">${esc(s.text_renames||"")}</textarea>`,"هر خط: متن فعلی = متن جدید. متن فعلی رو دقیقاً (با ایموجی و نیم‌فاصله) از ربات کپی کن. روی پیام‌ها، دکمه‌ها، صفحه‌ی پرداخت و مینی‌اپ اعمال میشه.")}${field("یادآوری خودکار کاربران غیرفعال",`<select name="remind_on"><option value="0">خاموش</option><option value="1" ${s.remind_on==="1"?"selected":""}>روشن</option></select>`)}${field("گیرنده‌ها",`<select name="remind_audience"><option value="all">همه‌ی کاربرها</option><option value="idle" ${s.remind_audience==="idle"?"selected":""}>فقط غیرفعال‌ها</option></select>`)}${field("فاصله‌ی پیام‌ها / روزهای غیرفعالی",inp("remind_days",s.remind_days,{num:1}))}${field("متن‌های یادآوری و تبلیغ",`<textarea name="remind_messages" style="min-height:220px">${esc(s.remind_messages||"")}</textarea>`,"پیام‌ها رو با یه خط --- از هم جدا کن. به‌نوبت فرستاده میشن. {name} = اسم کاربر، {days} = چند روزه نیومده.")}${field("ترجمه‌ی خودکار متن‌ها",`<select name="auto_translate"><option value="1">روشن</option><option value="0" ${s.auto_translate==="0"?"selected":""}>خاموش</option></select>`,"برای کاربرهای غیرفارسی، متن‌ها با سرویس گوگل ترجمه میشن.")}${field("توکن حساب Railway",`<input type="password" name="railway_token" autocomplete="new-password" placeholder="${s.railway_token_set?"ثبت شده — برای تغییر، توکن جدید بنویس":"از railway.com/account/tokens"}">`,"خالی بذاری، توکن قبلی می‌مونه. توی بکاپ ذخیره نمیشه.")}${field("نوع منوی ربات",`<select name="menu_mode">${[["both","هر دو منو"],["inline","فقط داخل پیام"],["keyboard","فقط منوی پایین"]].map(([v,l])=>`<option value="${v}" ${s.menu_mode===v?"selected":""}>${l}</option>`).join("")}</select>`,"تغییر از /start بعدی دیده میشه.")}${field("دکمه‌های لینک داخل پیام شروع",`<textarea name="rich_links" placeholder="وب‌سایت ما = https://example.com">${esc(s.rich_links||"")}</textarea>`,"هر خط: اسم دکمه = آدرس (https). حداکثر ۸ تا.")}<div class="f"><a href="/panel/plugins">🧩 قابلیت‌های دلخواه (افزودن دکمه با کد)</a></div>${field("متن پشتیبانی",`<textarea name="support_text">${esc(s.support_text)}</textarea>`,"HTML تلگرام مجازه")}${field("متن آموزش اتصال",`<textarea name="tutorial_text" style="min-height:140px">${esc(s.tutorial_text)}</textarea>`)}${field("پیام وقتی ربات خاموشه",`<textarea name="bot_off_text" style="min-height:70px">${esc(s.bot_off_text||"")}</textarea>`,"کاربرها این پیام رو می‌بینن؛ خاموش/روشن‌کردن ربات از دکمه‌ی بالای پنل")}
+    <div class="sr"><div>ارسال QR کد همراه لینک اشتراک<small>داخل خود Worker ساخته میشه</small></div>${sw("qr_enabled",d.ui.qr_enabled)}</div><div class="sr"><div>تایید مالکیت در استعلام اشتراک قبلی<small>خاموش کردنش ناامنه</small></div>${sw("ext_verify",d.ui.ext_verify)}</div><div class="sr"><div>انتقال سرویس بین کاربرها<small>کاربر از «سرویس‌های من» می‌تونه سرویس پولی‌ش رو به کاربر دیگه بده (سرویس تست قابل انتقال نیست؛ حداکثر ۵ انتقال در روز برای هر کاربر)</small></div>${sw("transfer_enabled",d.ui.transfer_enabled)}</div><div class="sr"><div>کدهای تخفیف<small>غیرفعال‌سازی اعمال کد تخفیف در خرید</small></div>${sw("feature_coupons",d.ui.features?.coupons!==false)}</div><div class="sr"><div>گردونه شانس<small>جلوگیری از استفاده کاربران از گردونه</small></div>${sw("feature_wheel",d.ui.features?.wheel!==false)}</div><div class="sr"><div>معرفی دوستان<small>غیرفعال‌سازی بخش لینک دعوت و کمیسیون</small></div>${sw("feature_referrals",d.ui.features?.referrals!==false)}</div><div class="sr"><div>تیکت پشتیبانی<small>کنترل قابلیت تیکت در سمت سرور</small></div>${sw("feature_tickets",d.ui.features?.tickets!==false)}</div>${saveBtn()}</div>`;
+    SAVE=()=>{const f=formData(el);return api("/api/settings",{method:"POST",body:{pay:{on:f.pay_on,sender:f.pay_sender,pattern:f.pay_pattern,debit:f.pay_debit_pattern,unit:f.pay_unit,min:nd(f.topup_min),max:nd(f.topup_max),new_secret:f.pay_new_secret},simple:{bot_display_name:f.bot_display_name,referral_percent:nd(f.referral_percent),card_number:nd(f.card_number),card_holder:f.card_holder,support_text:f.support_text,tutorial_text:f.tutorial_text,bot_off_text:f.bot_off_text,remind_on:f.remind_on,remind_audience:f.remind_audience,remind_days:nd(f.remind_days),remind_messages:f.remind_messages,menu_mode:f.menu_mode,...(f.railway_token&&f.railway_token.trim()?{railway_token:f.railway_token.trim()}:{}),auto_translate:f.auto_translate,rich_links:f.rich_links,pay_title:f.pay_title,theme_color:f.theme_color,text_renames:f.text_renames},ui:{qr_enabled:f.qr_enabled,ext_verify:f.ext_verify,transfer_enabled:f.transfer_enabled,features:{coupons:f.feature_coupons,wheel:f.feature_wheel,referrals:f.feature_referrals,tickets:f.feature_tickets}}}})};
+  }else if(ST.tab==="buttons"){
+    const menu=d.ui.menu,roles=d.ui.roles;
+    el.innerHTML=`<div class="note" style="margin-bottom:14px">تغییر متن/رنگ برای هر کاربر از /start بعدی اعمال میشه. رنگ دکمه‌ها فقط روی نسخه‌ی جدید تلگرام دیده میشه. دکمه‌ی خاموش از منو برداشته میشه و کار نمی‌کنه.</div><div class="list">${d.defaults.menu.map(m=>{const c=menu[m.key]||{};return `<div class="it" data-k="${m.key}"><div style="flex:1;min-width:200px"><input type="text" name="label" value="${esc(c.label||m.label)}" aria-label="متن دکمه"></div><div style="width:130px">${sel("style",COLORS,c.style||m.style)}</div><label style="display:flex;gap:8px;align-items:center">${m.key==="admin"?'<span class="m">همیشه روشن</span>':`<span class="m">نمایش</span>${sw("show",!c.hidden)}`}</label></div>`}).join("")}</div>
+    <div class="card" style="margin-top:16px"><h3>${ic("sliders")}رنگ دسته‌های دکمه‌های شیشه‌ای</h3><div class="row3">${[["primary","معمولی"],["success","تایید/پرداخت"],["danger","حذف/رد"]].map(([r,l])=>field(l,sel("role_"+r,COLORS,roles[r]||r))).join("")}</div></div>${saveBtn()}`;
+    SAVE=()=>{const menu={};$$("[data-k]",el).forEach(row=>{const k=row.dataset.k;menu[k]={label:$("[name=label]",row).value,style:$("[name=style]",row).value,hidden:k==="admin"?false:!$("[name=show]",row).checked}});const f=formData(el),roles={};for(const r of["primary","success","danger"])roles[r]=f["role_"+r];return api("/api/settings",{method:"POST",body:{ui:{menu,roles}}})};
+  }else if(ST.tab==="layout"){
+    // دکمه‌های خاموش‌شده توی ویرایشگر نمایش داده نمیشن (موقع ذخیره ته چیدمان می‌رن؛ ربات که هرجا باشن نشونشون نمیده)
+    const hid=new Set(Object.entries(d.ui.menu).filter(([,v])=>v&&v.hidden).map(([k])=>k));
+    const L=(d.ui.layout||d.defaults.layout).map(r=>r.filter(k=>!hid.has(k))).filter(r=>r.length),have=new Set(L.flat());
+    d.defaults.menu.forEach(m=>{if(!have.has(m.key)&&!hid.has(m.key))L.push([m.key])});
+    ST.layout=L;ST.layoutHidden=d.defaults.menu.map(m=>m.key).filter(k=>hid.has(k));drawLayout();
+  }else if(ST.tab==="miniapp"){
+    drawMiniapp();
+  }else if(ST.tab==="rules"){
+    const u=d.ui;
+    el.innerHTML=`<div class="card"><div class="sr" style="padding-top:0"><div>نمایش قوانین قبل از استفاده<small>هر کاربر یک‌بار با دکمه‌ی سبز می‌پذیره</small></div>${sw("rules_enabled",u.rules_enabled)}</div>${field("متن قوانین",`<textarea name="rules_text" style="min-height:220px">${esc(u.rules_text||d.defaults.rules_text)}</textarea>`,"HTML مجاز: b, i, u, s, code, pre, a, blockquote")}${field("متن دکمه‌ی پذیرش",inp("rules_btn",u.rules_btn||d.defaults.rules_btn))}<div style="display:flex;gap:8px;flex-wrap:wrap">${saveBtn().replace("margin-top:6px","")}<button class="btn" data-a="rprev">${ic("send")}پیش‌نمایش در تلگرام من</button></div></div>`;
+    SAVE=()=>{const f=formData(el);return api("/api/settings",{method:"POST",body:{ui:{rules_enabled:f.rules_enabled,rules_text:f.rules_text,rules_btn:f.rules_btn}}})};
+  }else if(ST.tab==="welcome"){
+    const u=d.ui;
+    el.innerHTML=`<div class="card"><p class="pd" style="margin-bottom:12px">متغیرهای قابل استفاده: <span class="mono">{name}</span> نام کاربر، <span class="mono">{username}</span> یوزرنیم، <span class="mono">{id}</span> آیدی، <span class="mono">{bot}</span> نام ربات.</p>${field("متن خوش‌آمد (کاربر جدید)",`<textarea name="welcome_text" style="min-height:140px">${esc(u.welcome_text||d.defaults.welcome_text)}</textarea>`,"HTML تلگرام مجازه")}${field("متن بازگشت (کاربر قبلی)",`<textarea name="welcome_back_text">${esc(u.welcome_back_text||d.defaults.welcome_back_text)}</textarea>`)}${saveBtn().replace("margin-top:6px","")}</div>`;
+    SAVE=()=>{const f=formData(el);return api("/api/settings",{method:"POST",body:{ui:{welcome_text:f.welcome_text,welcome_back_text:f.welcome_back_text}}})};
+  }else if(ST.tab==="wheel"){
+    ST.wheel=d.wheel.map(x=>({...x}));drawWheel();
+  }else if(ST.tab==="channels"){
+    el.innerHTML=`<div class="card"><p class="pd" style="margin-bottom:12px">کاربر باید عضو این کانال‌ها/گروه‌ها باشه تا ربات کار کنه. ربات باید داخلشون ادمین باشه.</p>${d.channels.length?`<div class="list" style="margin-bottom:14px">${d.channels.map(c=>`<div class="it"><div class="main-c"><div class="t">${esc(c.title||c.ref)}</div><div class="m mono">${esc(c.ref)}</div></div><button class="btn sm bad" data-a="chdel" data-ref="${esc(c.ref)}">${ic("trash")}</button></div>`).join("")}</div>`:'<div class="m" style="margin-bottom:14px">کانالی ثبت نشده.</div>'}<div class="row3" id="chf">${field("آیدی",inp("ref","",{dir:"ltr",ph:"@mychannel"}))}${field("عنوان",inp("title","",{ph:"کانال اصلی"}))}<div style="align-self:end;margin-bottom:12px"><button class="btn pri" data-a="chadd">${ic("plus")}افزودن</button></div></div></div>`;
+  }else{
+    const L=d.log;
+    el.innerHTML=`<div class="card"><p class="pd" style="margin-bottom:12px">گزارش فروش و خطاها داخل یک گروه تاپیک‌دار (Forum). ربات رو ادمین گروه کن (با دسترسی Manage Topics) و آیدی گروه رو اینجا بذار، یا داخل گروه <span class="mono">/setlog</span> بفرست.</p>${field("آیدی گروه",inp("chat_id",L.chat_id||"",{dir:"ltr",ph:"-1001234567890"}))}${L.topics.map(t=>`<div class="sr"><span>${esc(t.label)}</span>${sw("t_"+t.key,!L.off.includes(t.key))}</div>`).join("")}<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">${saveBtn().replace("margin-top:6px","")}<button class="btn" data-a="logtest">${ic("send")}ارسال پیام تست</button><button class="btn bad" data-a="logoff">قطع گروه</button></div></div>`;
+    SAVE=()=>{const f=formData(el);return api("/api/settings",{method:"POST",body:{log:{chat_id:f.chat_id?nd(f.chat_id):null,off:L.topics.filter(t=>!f["t_"+t.key]).map(t=>t.key)}}})};
+  }
+}
+function drawWheel(){
+  const el=$("#sb"),W=ST.wheel,tw=W.reduce((n,x)=>n+Math.max(0,Number(x.weight)||0),0)||1;
+  el.innerHTML=`<div class="card"><p class="pd" style="margin-bottom:12px">هر کاربر هر چند وقت یک بار می‌چرخونه. احتمال هر جایزه = وزنش تقسیم بر مجموع وزن‌ها. وزن هر جایزه باید بیشتر از صفر باشه؛ برای حذف یک جایزه پاکش کن.</p><div class="list">${W.map((x,i)=>`<div class="it" data-i="${i}"><div style="flex:1;min-width:150px"><input type="text" name="label" value="${esc(x.label)}" aria-label="عنوان"></div><div style="width:130px"><input type="text" inputmode="numeric" name="amount" value="${x.amount}" aria-label="مبلغ (تومان)" placeholder="مبلغ"></div><div style="width:90px"><input type="text" inputmode="numeric" name="weight" value="${x.weight}" aria-label="وزن" placeholder="وزن"></div><span class="chip ${(Number(x.weight)||0)>0?"vi":"er"} num" style="min-width:56px;justify-content:center">${(Number(x.weight)||0)>0?fa(Math.round((Number(x.weight)||0)/tw*1000)/10)+"٪":"وزن ۰؟"}</span><button class="btn sm bad" data-a="wdel" data-i="${i}">${ic("trash")}</button></div>`).join("")}</div><div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap"><button class="btn" data-a="wadd">${ic("plus")}جایزه جدید</button><button class="btn pri" data-a="ssave">${ic("check")}ذخیره</button></div></div>`;
+  $$("[data-i] input",el).forEach(i=>i.oninput=()=>{const r=i.closest("[data-i]");const x=ST.wheel[+r.dataset.i];x[i.name]=i.name==="label"?i.value:Number(nd(i.value))||0;if(i.name==="weight"){const t=ST.wheel.reduce((n,y)=>n+Math.max(0,y.weight||0),0)||1;$$("[data-i]",el).forEach((rr,k)=>{const wv=ST.wheel[k].weight||0,ch=$(".chip",rr);ch.textContent=wv>0?fa(Math.round(wv/t*1000)/10)+"٪":"وزن ۰؟";ch.className="chip "+(wv>0?"vi":"er")+" num"})}});
+  SAVE=()=>api("/api/settings",{method:"POST",body:{wheel:ST.wheel}});
+}
+
+/* ---- ویرایشگر چیدمان منو (drag & drop + دکمه‌های جهت‌دار برای موبایل) ---- */
+const LAY_MAX=4;
+function drawLayout(){
+  const el=$("#sb"),d=ST.data,L=ST.layout;
+  const info=k=>{const m=d.defaults.menu.find(x=>x.key===k),c=d.ui.menu[k]||{};return{t:c.label||m.label,s:c.style||m.style,h:!!c.hidden}};
+  const gap=i=>`<div class="lgap" data-gap="${i}">+ ردیف جدید</div>`;
+  const chip=k=>{const o=info(k);return `<div class="lchip s-${o.s}" draggable="true" data-k="${k}"><span class="lt">${esc(o.t)}</span>${k==="admin"?"<small>فقط ادمین‌ها</small>":""}<span class="lctl"><button type="button" data-m="r" aria-label="جابه‌جایی به راست" title="راست">→</button><button type="button" data-m="l" aria-label="جابه‌جایی به چپ" title="چپ">←</button><button type="button" data-m="u" aria-label="ردیف بالا" title="بالا">↑</button><button type="button" data-m="d" aria-label="ردیف پایین" title="پایین">↓</button></span></div>`};
+  el.innerHTML=`<div class="card"><p class="pd" style="margin-bottom:12px">دکمه‌ها رو بکش و رها کن (یا از فلش‌ها استفاده کن) تا جاشون عوض بشه؛ هر ردیف حداکثر ${fa(LAY_MAX)} دکمه. متن، رنگ و پنهان‌بودن دکمه‌ها از تب «دکمه‌ها» تنظیم میشه.</p>
+  <div class="kbd-h"><span>پیش‌نمایش کیبورد ربات</span><span>${fa(L.length)} ردیف</span></div>
+  <div class="kbd" id="kbd">${L.map((r,i)=>gap(i)+`<div class="lrow" data-r="${i}">${r.map(chip).join("")}</div>`).join("")+gap(L.length)}</div>
+  ${ST.layoutHidden.length?`<div class="pd" style="max-width:600px;margin:12px auto 0;font-size:12.5px">${ic("alert")} ${fa(ST.layoutHidden.length)} دکمه‌ی خاموش اینجا نمایش داده نمیشه: ${ST.layoutHidden.map(k=>esc(info(k).t)).join("، ")}. برای چیدن‌شون اول از تب «دکمه‌ها» روشنشون کن.</div>`:""}
+  <div class="note" style="margin:14px auto 0;max-width:600px">چیدمان جدید برای هر کاربر با اولین پیامی که ربات بهش می‌فرسته (مثلا بعد از /start) روی کیبوردش میاد. ترتیب چپ/راست داخل تلگرام ممکنه بسته به زبان برنامه‌ی کاربر متفاوت باشه؛ بعد از ذخیره یک‌بار توی تلگرام خودت چک کن.</div>
+  <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px;justify-content:center"><button class="btn pri" data-a="ssave">${ic("check")}ذخیره چیدمان</button><button class="btn" data-a="lreset">${ic("refresh")}بازگشت به پیش‌فرض</button></div></div>`;
+  SAVE=()=>api("/api/settings",{method:"POST",body:{ui:{layout:[...ST.layout,...ST.layoutHidden.map(k=>[k])]}}});
+  wireLayout(el);
+}
+function layFind(k){const L=ST.layout;for(let r=0;r<L.length;r++){const c=L[r].indexOf(k);if(c>=0)return[r,c]}return null}
+function layClean(){ST.layout=ST.layout.filter(r=>r.length)}
+function layApply(fn){const bak=JSON.stringify(ST.layout);fn();layClean();if(ST.layout.some(r=>r.length>LAY_MAX)){ST.layout=JSON.parse(bak);toast(`هر ردیف حداکثر ${fa(LAY_MAX)} دکمه می‌تونه داشته باشه`,"er")}drawLayout()}
+function layMove(k,op){
+  layApply(()=>{const L=ST.layout,[r,c]=layFind(k);
+    if(op==="r"&&c>0)[L[r][c],L[r][c-1]]=[L[r][c-1],L[r][c]]; // در صفحه‌ی راست‌به‌چین، اندیس کمتر = سمت راست
+    if(op==="l"&&c<L[r].length-1)[L[r][c],L[r][c+1]]=[L[r][c+1],L[r][c]];
+    if(op==="u"){L[r].splice(c,1);if(r===0){L[r].length?L.unshift([k]):L[r].push(k)}else L[r-1].splice(Math.min(c,L[r-1].length),0,k)}
+    if(op==="d"){L[r].splice(c,1);if(r===L.length-1){L[r].length?L.push([k]):L[r].push(k)}else L[r+1].splice(Math.min(c,L[r+1].length),0,k)}});
+}
+function layDrop(k,t){
+  layApply(()=>{const L=ST.layout,[r,c]=layFind(k);L[r].splice(c,1);
+    if(t.gap!==undefined)L.splice(+t.gap,0,[k]);
+    else if(t.before){const [tr,tc]=layFind(t.before);L[tr].splice(tc,0,k)}
+    else if(t.row!==undefined)L[+t.row].push(k)});
+}
+function wireLayout(el){
+  let drag=null;const clr=()=>$$(".over",el).forEach(x=>x.classList.remove("over"));
+  el.onclick=e=>{const b=e.target.closest("[data-m]");if(b)layMove(b.closest(".lchip").dataset.k,b.dataset.m)};
+  el.ondragstart=e=>{const c=e.target.closest?.(".lchip");if(!c)return;drag=c.dataset.k;c.classList.add("drag");e.dataTransfer.effectAllowed="move";try{e.dataTransfer.setData("text/plain",drag)}catch{}};
+  el.ondragend=()=>{drag=null;clr();$$(".drag",el).forEach(x=>x.classList.remove("drag"))};
+  el.ondragover=e=>{if(!drag)return;const t=e.target.closest(".lchip,.lgap,.lrow");if(!t)return;e.preventDefault();clr();t.classList.add("over")};
+  el.ondrop=e=>{if(!drag)return;e.preventDefault();const k=drag,chip=e.target.closest(".lchip"),gap=e.target.closest(".lgap"),row=e.target.closest(".lrow");drag=null;
+    if(chip&&chip.dataset.k!==k)layDrop(k,{before:chip.dataset.k});else if(gap)layDrop(k,{gap:gap.dataset.gap});else if(row)layDrop(k,{row:row.dataset.r});else drawLayout()};
+}
+A.lreset=async()=>{if(await confirmBox("چیدمان به حالت پیش‌فرض برگرده؟","بازگشت","pri"))busy(null,async()=>{await api("/api/settings",{method:"POST",body:{ui:{layout:null}}});toast("چیدمان پیش‌فرض برگشت");ST.data=await api("/api/settings");drawSettings()})};
+
+/* ---- مینی‌اپ ---- */
+const ACCENTS={violet:["#8b5cf6","#c084fc","بنفش"],ocean:["#0ea5e9","#2563eb","اقیانوسی"],emerald:["#10b981","#047857","زمردی"],sunset:["#f97316","#e11d48","غروب"],rose:["#ec4899","#be185d","رز"],gold:["#f59e0b","#b45309","طلایی"]};
+function drawMiniapp(){
+  const el=$("#sb"),m=ST.data.ui.miniapp;ST.mini={...m,sections:{...m.sections}};
+  const sec=(k,l,d)=>`<div class="sr"><div>${l}<small>${d}</small></div>${sw("s_"+k,m.sections[k]!==false)}</div>`;
+  el.innerHTML=`<div class="mini-grid"><div>
+  <div class="card"><div class="sr" style="padding-top:0"><div><b>مینی‌اپ مشتری‌ها</b><small>یه اپ داخل تلگرام برای دیدن سرویس‌ها و مصرف زنده، فروشگاه، کیف پول و دعوت دوستان. خرید/شارژ/تمدید به همون جریان‌های ربات وصل میشن.</small></div>${sw("enabled",m.enabled)}</div>
+  ${m.https?`<div class="linkbox" style="display:flex;gap:8px;align-items:center;margin:10px 0"><code class="mono" style="flex:1;overflow:hidden;text-overflow:ellipsis;font-size:12px">${esc(m.url)}</code><button class="btn sm" data-a="mcopy">${ic("copy")}کپی</button></div>`:`<div class="warn" style="margin:10px 0">مینی‌اپ فقط روی آدرس <b>https</b> کار می‌کنه (تلگرام آدرس http رو قبول نمی‌کنه). پنل رو از آدرس https باز کن.</div>`}
+  <div class="note">با روشن‌کردن: دکمه‌ی <b>«📱 مینی‌اپ»</b> به منوی ربات (قابل جابه‌جایی در «چیدمان منو») و دکمه‌ی آبی کنار نوار پیام اضافه میشه. با خاموش‌کردن هر دو برداشته میشن.</div></div>
+  <div class="card" style="margin-top:16px"><h3>${ic("sliders")}ظاهر و بخش‌ها</h3>
+  <div class="row2">${field("عنوان اپ",inp("title",m.title,{ph:"پیش‌فرض: نام ربات"}))}${field("بنر بالای صفحه‌ی خانه (اختیاری)",inp("banner",m.banner,{ph:"مثلا: 🎁 تخفیف ویژه‌ی این هفته"}))}</div>
+  <div class="lbl" style="margin:4px 0 8px;font-size:12.5px;color:var(--tx2)">رنگ اصلی</div><div class="swatches" id="swatches">${m.accents.map(k=>`<button type="button" class="swatch ${m.accent===k?"on":""}" data-acc="${k}" title="${ACCENTS[k][2]}" aria-label="${ACCENTS[k][2]}" style="background:linear-gradient(135deg,${ACCENTS[k][0]},${ACCENTS[k][1]})"></button>`).join("")}</div>
+  <div style="margin-top:14px">${sec("shop","فروشگاه","نمایش پلن‌ها و قیمت‌ها (خرید در ربات انجام میشه)")}${sec("wallet","کیف پول","موجودی و تاریخچه‌ی تراکنش‌ها")}${sec("referral","دعوت دوستان","لینک اختصاصی و آمار زیرمجموعه")}${sec("support","پشتیبانی و آموزش","متن‌های پشتیبانی و آموزش اتصال")}</div></div>
+  <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:16px"><button class="btn pri" data-a="ssave">${ic("check")}ذخیره</button><button class="btn" data-a="mapply">${ic("refresh")}اعمال دوباره‌ی دکمه‌ی منو در تلگرام</button></div></div>
+  <div><div class="phone"><iframe id="mpv" src="/app#demo" title="پیش‌نمایش مینی‌اپ"></iframe></div>
+  <div class="ptabs">${[["home","خانه"],["services","سرویس‌ها"],["shop","فروشگاه"],["wallet","کیف پول"],["more","بیشتر"]].map(([k,l])=>`<button class="tab" data-a="mtab" data-k="${k}">${l}</button>`).join("")}</div>
+  <p class="pd" style="text-align:center;margin-top:8px;font-size:12px">پیش‌نمایش با داده‌ی نمونه؛ همین‌طور که تغییر میدی زنده عوض میشه.</p></div></div>`;
+  const send=extra=>{const w=$("#mpv").contentWindow;w&&w.postMessage({vpPreview:{accent:ST.mini.accent,title:ST.mini.title,banner:ST.mini.banner,sections:ST.mini.sections,...extra}},location.origin)};
+  $("#mpv").addEventListener("load",()=>setTimeout(()=>send(),700));
+  const read=()=>{const f=formData(el);ST.mini={...ST.mini,enabled:f.enabled,title:f.title,banner:f.banner,sections:{shop:f.s_shop,wallet:f.s_wallet,referral:f.s_referral,support:f.s_support}}};
+  el.oninput=el.onchange=e=>{if(!e.target.closest||!e.target.closest(".mini-grid"))return;read();send()};
+  $$("#swatches [data-acc]",el).forEach(b=>b.onclick=()=>{ST.mini.accent=b.dataset.acc;$$("#swatches .swatch",el).forEach(x=>x.classList.toggle("on",x===b));send()});
+  SAVE=()=>{read();return api("/api/settings",{method:"POST",body:{ui:{miniapp:{enabled:ST.mini.enabled,accent:ST.mini.accent,title:ST.mini.title,banner:ST.mini.banner,sections:ST.mini.sections}}}})};
+  ST.mpvSend=send;
+}
+A.mtab=el=>{ST.mpvSend&&ST.mpvSend({tab:el.dataset.k})};
+A.mcopy=()=>navigator.clipboard.writeText(ST.data.ui.miniapp.url).then(()=>toast("آدرس کپی شد"));
+A.mapply=el=>busy(el,async()=>{await api("/api/miniapp/apply",{method:"POST"});toast("دکمه‌ی منو در تلگرام به‌روز شد")});
+A.wadd=()=>{ST.wheel.push({label:"🎁 جایزه",amount:0,weight:10});drawWheel()};
+A.wdel=el=>{ST.wheel.splice(+el.dataset.i,1);drawWheel()};
+A.rprev=el=>busy(el,async()=>{const f=formData($("#sb"));await api("/api/settings",{method:"POST",body:{rules_preview:true,rules_preview_text:f.rules_text}});toast("برای تلگرام شما ارسال شد")});
+A.chadd=el=>busy(el,async()=>{const f=formData($("#chf"));await api("/api/channels",{method:"POST",body:{ref:f.ref,title:f.title}});toast("اضافه شد");ST.data=await api("/api/settings");drawSettings()});
+A.chdel=el=>busy(el,async()=>{await api("/api/channels?ref="+encodeURIComponent(el.dataset.ref),{method:"DELETE"});ST.data=await api("/api/settings");drawSettings()});
+A.logtest=el=>busy(el,async()=>{await api("/api/settings",{method:"POST",body:{log:{test:true}}});toast("پیام تست ارسال شد")});
+A.logoff=async el=>{if(await confirmBox("اتصال گروه گزارش قطع بشه؟"))busy(el,async()=>{await api("/api/settings",{method:"POST",body:{log:{chat_id:null}}});toast("قطع شد");ST.data=await api("/api/settings");drawSettings()})};
+
+/* ============ مدیریت پیشرفته نسخه ۶ ============ */
+const ADV={tab:"resellers"};
+const advTabs=[["resellers","نمایندگی‌ها"],["coupons","کدهای تخفیف"],["tickets","تیکت‌های پشتیبانی"],["health","سلامت پنل‌ها"],["transactions","تغییرات کیف پول"],["audit","گزارش فعالیت"]];
+PAGES.advanced=async el=>{
+  const s=await api("/api/advanced/summary");
+  el.innerHTML=head("مدیریت پیشرفته","زیرساخت مالی، نمایندگی‌ها، پشتیبانی و ردگیری تغییرات")+
+    `<div class="gr3" style="margin-bottom:18px"><div class="card kpi"><div class="l">نمایندگی‌های فعال</div><div class="v">${fa(s.resellers)}</div></div><div class="card kpi am"><div class="l">کدهای تخفیف فعال</div><div class="v">${fa(s.coupons)}</div></div><div class="card kpi gr"><div class="l">تیکت‌های باز</div><div class="v">${fa(s.openTickets)}</div></div></div>
+    <div class="card"><div class="tabs" id="advtabs">${advTabs.map(([k,l])=>`<button class="tab ${ADV.tab===k?"on":""}" data-a="advtab" data-k="${k}">${l}</button>`).join("")}</div><div id="advbody">${skel(3)}</div></div>`;
+  loadAdvanced();
+};
+async function loadAdvanced(){
+  const el=$("#advbody");if(!el)return;
+  if(ADV.tab==="resellers"){
+    const j=await api("/api/resellers");el.innerHTML=`<div class="ph"><div class="pd">ثبت مشخصات نماینده و تنظیم درصد کمیسیون/افزایش قیمت؛ فعال‌سازی فروش نمایندگی در جریان خرید نیازمند اتصال مرحله بعد است.</div><div class="sp"></div><button class="btn pri" data-a="reselleradd">${ic("plus")}افزودن نماینده</button></div>`+
+      (j.rows.length?`<div class="list">${j.rows.map(r=>`<div class="it"><div class="main-c"><div class="t">${esc(r.first_name||"کاربر")} ${r.username?`<span class="m">@${esc(r.username)}</span>`:""}</div><div class="m mono">${r.user_id} · کمیسیون ${fa(r.commission_percent)}٪ · افزایش قیمت ${fa(r.price_markup_percent)}٪</div></div>${chip(r.enabled?"فعال":"غیرفعال",r.enabled?"ok":"er")}<button class="btn sm" data-a="reselleredit" data-id="${r.user_id}">ویرایش</button><button class="btn sm bad" data-a="resellerdel" data-id="${r.user_id}">حذف</button></div>`).join("")}</div>`:empty("هنوز نماینده‌ای ثبت نشده","users"));
+  } else if(ADV.tab==="coupons"){
+    const j=await api("/api/coupons");el.innerHTML=`<div class="ph"><div class="pd">تعریف و نگهداری کدهای تخفیف. اعمال خودکار کد در فرایند خرید هنوز به موتور خرید متصل نشده است.</div><div class="sp"></div><button class="btn pri" data-a="couponadd">${ic("plus")}کد جدید</button></div>`+
+      (j.rows.length?`<div class="list">${j.rows.map(c=>`<div class="it"><div class="main-c"><div class="t mono">${esc(c.code)}</div><div class="m">${c.discount_type==="percent"?fa(c.discount_value)+"٪":toman(c.discount_value)} تخفیف · استفاده ${fa(c.used_count)} از ${c.max_uses?fa(c.max_uses):"نامحدود"}</div></div>${chip(c.enabled?"فعال":"غیرفعال",c.enabled?"ok":"er")}<button class="btn sm" data-a="coupontoggle" data-id="${c.id}">${c.enabled?"خاموش کردن":"روشن کردن"}</button><button class="btn sm bad" data-a="coupondel" data-id="${c.id}">حذف</button></div>`).join("")}</div>`:empty("کدی ثبت نشده","cart"));
+  } else if(ADV.tab==="tickets"){
+    const j=await api("/api/tickets");el.innerHTML=`<div class="pd" style="margin-bottom:12px">نمایش و پاسخ به تیکت‌هایی که در جدول پشتیبانی ثبت شده‌اند.</div>`+
+      (j.rows.length?`<div class="list">${j.rows.map(t=>`<div class="it"><div class="main-c"><div class="t">#${fa(t.id)} · ${esc(t.subject)}</div><div class="m">${esc(t.first_name||"کاربر")} · ${t.user_id} · ${dt(t.updated_at)}</div></div>${chip(t.status==="closed"?"بسته":t.status==="pending"?"در انتظار پاسخ":"باز",t.status==="closed"?"er":"wa")}<button class="btn sm" data-a="ticketview" data-id="${t.id}">مشاهده و پاسخ</button></div>`).join("")}</div>`:empty("تیکتی ثبت نشده؛ ثبت تیکت از سمت کاربر هنوز به ربات متصل نشده است","send"));
+  } else if(ADV.tab==="health"){
+    const j=await api("/api/server-health");el.innerHTML=`<div class="ph"><div class="pd">تست اتصال پنل‌های فعال و نگهداری تاریخچه آخرین بررسی‌ها.</div><div class="sp"></div><button class="btn pri" data-a="healthcheck">${ic("refresh")}بررسی همه پنل‌ها</button></div>`+
+      (j.rows.length?`<div class="list">${j.rows.map(h=>`<div class="it"><div class="main-c"><div class="t">${esc(h.panel_name||("پنل #"+h.panel_id))}</div><div class="m">${esc(h.message||"")} · ${dt(h.checked_at)}</div></div>${chip(h.status==="ok"?"متصل":"خطا",h.status==="ok"?"ok":"er")}<span class="m">${fa(h.latency_ms)} ms</span></div>`).join("")}</div>`:empty("هنوز بررسی سلامت انجام نشده","server"));
+  } else if(ADV.tab==="transactions"){
+    const j=await api("/api/finance/transactions");el.innerHTML=j.rows.length?`<div class="list">${j.rows.map(t=>`<div class="it"><div class="main-c"><div class="t">${esc(t.first_name||"کاربر")} <span class="m mono">${t.user_id}</span></div><div class="m">${esc(t.note||t.type)} · ${dt(t.created_at)}</div></div><span class="chip ${t.amount>=0?"ok":"er"}">${t.amount>=0?"+":""}${toman(t.amount)}</span><span class="m">مانده: ${toman(t.balance_after)}</span></div>`).join("")}</div>`:empty("تراکنشی در دفتر جدید ثبت نشده؛ از این نسخه به بعد تغییر موجودی دستی ثبت می‌شود","wallet");
+  } else {
+    const j=await api("/api/audit");el.innerHTML=j.rows.length?`<div class="list">${j.rows.map(a=>`<div class="it"><div class="main-c"><div class="t">${esc(a.action)}</div><div class="m">${esc(a.target_type)} ${esc(a.target_id)} · ${esc(a.details||"")} · IP ${esc(a.ip||"—")}</div></div><span class="m">${dt(a.created_at)}</span></div>`).join("")}</div>`:empty("هنوز رویدادی ثبت نشده","receipt");
+  }
+}
+A.advtab=el=>{ADV.tab=el.dataset.k;$$("#advtabs .tab").forEach(t=>t.classList.toggle("on",t===el));loadAdvanced()};
+A.reselleradd=()=>resellerModal();
+A.reselleredit=async el=>{const j=await api("/api/resellers?q="+encodeURIComponent(el.dataset.id));if(j.rows[0])resellerModal(j.rows[0])};
+A.resellerdel=async el=>{if(await confirmBox("این نماینده حذف شود؟")){await api("/api/resellers/"+el.dataset.id,{method:"DELETE"});toast("نماینده حذف شد");loadAdvanced()}};
+function resellerModal(r={}){const m=openModal(r.user_id?"ویرایش نماینده":"افزودن نماینده",`${field("آیدی عددی تلگرام",inp("user_id",r.user_id||"",{num:1}),"کاربر باید قبلاً ربات را استارت کرده باشد")}${field("درصد کمیسیون",inp("commission_percent",r.commission_percent??0,{num:1}))}${field("درصد افزایش قیمت",inp("price_markup_percent",r.price_markup_percent??0,{num:1}))}${field("یادداشت",inp("note",r.note||""))}<div class="sr"><span>نماینده فعال باشد</span>${sw("enabled",r.enabled!==0)}</div>`,[{t:"ذخیره",c:"pri",f:async c=>{const f=formData(m.root);await api("/api/resellers",{method:"POST",body:{...f,user_id:nd(f.user_id),commission_percent:nd(f.commission_percent),price_markup_percent:nd(f.price_markup_percent)}});c();toast("ذخیره شد");loadAdvanced()}}]);}
+A.couponadd=()=>{const m=openModal("ثبت کد تخفیف",`${field("کد تخفیف",inp("code","",{ph:"مثلاً VPN10"}))}${field("نوع تخفیف",sel("discount_type",[["percent","درصدی"],["fixed","مبلغ ثابت (تومان)"]],"percent"))}${field("مقدار تخفیف",inp("discount_value","10",{num:1}))}${field("حداکثر دفعات استفاده (۰ = نامحدود)",inp("max_uses","0",{num:1}))}`, [{t:"ثبت کد",c:"pri",f:async c=>{const f=formData(m.root);await api("/api/coupons",{method:"POST",body:{...f,discount_value:nd(f.discount_value),max_uses:nd(f.max_uses)}});c();toast("کد ثبت شد");loadAdvanced()}}])};
+A.coupontoggle=async el=>{const j=await api("/api/coupons");const c=j.rows.find(x=>String(x.id)===String(el.dataset.id));if(!c)return;await api("/api/coupons",{method:"POST",body:{...c,enabled:!c.enabled}});toast(c.enabled?"کد غیرفعال شد":"کد فعال شد");loadAdvanced()};
+A.coupondel=async el=>{if(await confirmBox("کد تخفیف حذف شود؟")){await api("/api/coupons/"+el.dataset.id,{method:"DELETE"});toast("حذف شد");loadAdvanced()}};
+A.healthcheck=el=>busy(el,async()=>{const r=await api("/api/server-health/check",{method:"POST",body:{}});toast(`بررسی ${fa(r.rows.length)} پنل انجام شد`);loadAdvanced()});
+A.ticketview=async el=>{const j=await api("/api/tickets/"+el.dataset.id);const t=j.ticket;const m=openModal("تیکت #"+t.id,`<div class="list" style="max-height:48vh;overflow:auto;margin-bottom:14px">${j.messages.map(x=>`<div class="it"><div class="main-c"><div class="m">${x.sender_type==="admin"?"پشتیبانی":"کاربر"} · ${dt(x.created_at)}</div><div>${esc(x.message).replace(/\n/g,"<br>")}</div></div></div>`).join("")||empty("پیامی ثبت نشده")}</div>${field("پاسخ پشتیبانی",`<textarea name="message" rows="4" placeholder="متن پاسخ..."></textarea>`)}`, [{t:"ارسال پاسخ",c:"pri",f:async c=>{const message=$("[name=message]",m.root).value.trim();if(!message)throw new Error("متن پاسخ را بنویس");await api(`/api/tickets/${t.id}/reply`,{method:"POST",body:{message}});c();toast("پاسخ ارسال شد");loadAdvanced()}},{t:t.status==="closed"?"بازکردن تیکت":"بستن تیکت",c:"ok",f:async c=>{await api(`/api/tickets/${t.id}/status`,{method:"POST",body:{status:t.status==="closed"?"open":"closed"}});c();toast("وضعیت تغییر کرد");loadAdvanced()}}],{wide:true})};
+
+/* ============ شروع ============ */
+async function boot(){
+  const r=await fetch("/api/me",{credentials:"same-origin"});const j=await r.json().catch(()=>({}));
+  if(r.status===401){ME=j;return showLogin()}
+  ME=j;shell();if(!location.hash)location.hash="#/dashboard";route();
+}
+window.addEventListener("hashchange",()=>ME&&route());
+boot();
+</script>
+</body>
+</html>
