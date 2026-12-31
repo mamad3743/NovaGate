@@ -17,7 +17,7 @@ export async function ensureAgents(env) {
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS agents (id INTEGER PRIMARY KEY, username TEXT UNIQUE, pass TEXT, panel_id INTEGER, price REAL, balance REAL DEFAULT 0, spent REAL DEFAULT 0, used REAL DEFAULT 0, enabled INTEGER DEFAULT 1)").run();
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS agent_users (username TEXT PRIMARY KEY, agent_id INTEGER, billed REAL DEFAULT 0, off INTEGER DEFAULT 0)").run();
   // ستون‌های چند پنلی (برای نصب‌های قبلی)
-  for (const sql of ["ALTER TABLE agents ADD COLUMN panels TEXT", "ALTER TABLE agent_users ADD COLUMN panel_id INTEGER"]) await env.DB.prepare(sql).run().catch(() => {});
+  for (const sql of ["ALTER TABLE agents ADD COLUMN panels TEXT", "ALTER TABLE agent_users ADD COLUMN panel_id INTEGER", "ALTER TABLE agent_users ADD COLUMN cat TEXT", "ALTER TABLE agent_users ADD COLUMN factor REAL"]) await env.DB.prepare(sql).run().catch(() => {});
 }
 const allowed = (a) => String(a.panels || a.panel_id).split(",").map(Number).filter(Boolean);
 const panelOf = (env, a, row, getPanel) => getPanel(env, row.panel_id || a.panel_id);
@@ -36,7 +36,7 @@ async function bill(env, a, panel, row) {
     // شرط billed جلوی دوبار کم شدن توی اجرای هم‌زمان رو می‌گیره
     const c = await env.DB.prepare("UPDATE agent_users SET billed=? WHERE username=? AND billed=?").bind(used, row.username, row.billed).run();
     if (c.meta?.changes > 0) {
-      const cost = (delta / GB) * a.price;
+      const cost = (delta / GB) * a.price * (row.factor || 1); // ضریب دسته‌بندی
       await env.DB.prepare("UPDATE agents SET balance=balance-?, spent=spent+?, used=used+? WHERE id=?").bind(cost, cost, delta, a.id).run();
     }
     row.billed = used;
@@ -98,10 +98,32 @@ async function saveBrand(env, b) {
   for (const [k, v] of Object.entries(values)) await env.DB.prepare("INSERT INTO settings (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(k, v).run();
 }
 
+// دسته‌بندی‌ها: هر کدوم یک پنل، چند گروه PasarGuard و یک ضریب قیمت
+const categories = async (env) => { try { return JSON.parse((await setting(env, "agent_categories")) || "[]"); } catch { return []; } };
+async function saveCategory(env, c, getPanel) {
+  const list = await categories(env);
+  const rest = list.filter((x) => x.id !== c.id);
+  if (!c.remove) {
+    const name = String(c.name || "").trim().slice(0, 40), factor = Number(c.factor || 1);
+    const panel = await getPanel(env, Number(c.panel_id));
+    if (!name || !["pasarguard", "marzban"].includes(panel?.type)) return "اسم و پنل دسته رو انتخاب کن";
+    if (!(factor >= 0.1 && factor <= 10)) return "ضریب باید بین 0.1 و 10 باشه";
+    const item = { id: c.id || hex(crypto.getRandomValues(new Uint8Array(4))), name, panel_id: panel.id, groups: [].concat(c.groups || []).map(Number).filter(Boolean), factor };
+    const i = list.findIndex((x) => x.id === item.id);
+    if (i >= 0) rest.splice(i, 0, item);
+    else rest.push(item);
+  }
+  await env.DB.prepare("INSERT INTO settings (key, value) VALUES ('agent_categories',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(JSON.stringify(rest)).run();
+}
+
 // ---------- API مدیر (احراز هویت توسط پنل اصلی) ----------
 export async function adminAgents(env, b, getPanel) {
   await ensureAgents(env);
   if (b?.brand) await saveBrand(env, b.brand);
+  else if (b?.category) {
+    const error = await saveCategory(env, b.category, getPanel);
+    if (error) return { error };
+  }
   else if (b) {
     let id = Number(b.id) || 0;
     const price = Number(b.price), charge = Number(b.charge) || 0, pass = String(b.pass || "");
@@ -126,7 +148,12 @@ export async function adminAgents(env, b, getPanel) {
   }
   const agents = (await env.DB.prepare("SELECT a.id, a.panel_id, a.panels, a.username, a.price, a.balance, a.spent, a.used, a.enabled, (SELECT COUNT(*) FROM agent_users u WHERE u.agent_id=a.id) AS users FROM agents a").all()).results;
   const panels = (await env.DB.prepare("SELECT id, name FROM panels WHERE type IN ('pasarguard','marzban')").all()).results;
-  return { agents, panels, brand: await brandOf(env) };
+  for (const x of panels) {
+    const panel = await getPanel(env, x.id);
+    const r = panel?.type === "pasarguard" ? await mzReq(panel, "GET", "/api/groups").catch(() => null) : null;
+    x.groups = (r?.json?.groups || []).map((g) => ({ id: g.id, name: g.name }));
+  }
+  return { agents, panels, brand: await brandOf(env), categories: await categories(env) };
 }
 
 // ---------- پنل نماینده ----------
@@ -189,11 +216,15 @@ export async function handleAgent(request, env, getPanel) {
         if (!(a.balance > 0)) return json({ error: "موجودی نداری" }, 402);
         if (!/^[a-zA-Z0-9]{3,16}$/.test(b.name || "") || !(gb > 0)) return json({ error: "اسم (انگلیسی ۳ تا ۱۶) و حجم رو درست بنویس" }, 400);
         const username = `${a.username}_${b.name}`;
-        const panelId = Number(b.panel_id) || allowed(a)[0];
-        const panel = allowed(a).includes(panelId) && (await getPanel(env, panelId));
+        const cats = (await categories(env)).filter((c) => allowed(a).includes(c.panel_id));
+        const cat = cats.find((c) => c.id === b.category);
+        if ((await categories(env)).length && !cat) return json({ error: "یک دسته‌بندی انتخاب کن" }, 400);
+        const panelId = cat?.panel_id || Number(b.panel_id) || allowed(a)[0];
+        let panel = allowed(a).includes(panelId) && (await getPanel(env, panelId));
         if (!panel) return json({ error: "این پنل برای تو فعال نیست" }, 403);
+        if (cat?.groups.length) panel = { ...panel, extra: { ...panel.extra, group_ids: cat.groups } };
         await panelCreateUser(panel, { username, gb, days, note: `agent:${a.username}` });
-        await env.DB.prepare("INSERT OR REPLACE INTO agent_users (username, agent_id, panel_id) VALUES (?,?,?)").bind(username, a.id, panelId).run();
+        await env.DB.prepare("INSERT OR REPLACE INTO agent_users (username, agent_id, panel_id, cat, factor) VALUES (?,?,?,?,?)").bind(username, a.id, panelId, cat?.name || "", cat?.factor || 1).run();
       } else {
         // فقط کاربرهای خود همین نماینده
         const row = await env.DB.prepare("SELECT * FROM agent_users WHERE username=? AND agent_id=?").bind(String(b.username), a.id).first();
@@ -231,14 +262,15 @@ export async function handleAgent(request, env, getPanel) {
       const panel = await panelOf(env, a, row, getPanel);
       const u = (panel && (await mzReq(panel, "GET", userPath(row.username))).json) || {};
       const expire = typeof u.expire === "number" ? u.expire : Date.parse(u.expire || "") / 1000 || 0;
-      return { username: row.username, used: (u.used_traffic || 0) / GB, total: (u.data_limit || 0) / GB, status: u.status, expire, link: panel ? linkOf(u, panel) : "", panel: panel?.name || "", note: String(u.note || "").startsWith("agent:") ? "" : u.note || "" };
+      return { username: row.username, used: (u.used_traffic || 0) / GB, total: (u.data_limit || 0) / GB, status: u.status, expire, link: panel ? linkOf(u, panel) : "", panel: row.cat || panel?.name || "", factor: row.factor || 1, note: String(u.note || "").startsWith("agent:") ? "" : u.note || "" };
     }));
     const panels = [];
     for (const id of allowed(a)) {
       const p = await getPanel(env, id);
       if (p) panels.push({ id, name: p.name });
     }
-    return json({ panels, me: { username: a.username, balance: a.balance, price: a.price, spent: a.spent, usedGb: a.used / GB }, users });
+    const cats = (await categories(env)).filter((c) => allowed(a).includes(c.panel_id)).map((c) => ({ id: c.id, name: c.name, factor: c.factor }));
+    return json({ categories: cats, panels, me: { username: a.username, balance: a.balance, price: a.price, spent: a.spent, usedGb: a.used / GB }, users });
   } catch (e) {
     return json({ error: String(e?.message || e).slice(0, 200) }, 502);
   }

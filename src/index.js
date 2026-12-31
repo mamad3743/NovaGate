@@ -17,6 +17,7 @@ import { LANGS, pairsFor, toPersian, parseLinks } from "./i18n.js";
 import { translatePayload, sourceOf } from "./translate.js";
 import { railwayStatus, lastChanceBackup, railwayToken } from "./railway.js";
 import { activePlugins, runPlugin, PLUGIN_PAGE } from "./plugins.js";
+import { showAgentMenu, handleAgentCallback } from "./agent-bot.js";
 import { handleAgent, startBilling, adminAgents } from "./agent.js";
 import { checkServices, dailyReport, makeOffer, offerPrice, useOffer, ensureExtras } from "./extras.js";
 import { handleTicketCallback, handleTicketMessage, supportButtons } from "./tickets.js";
@@ -44,11 +45,12 @@ const MENU_ITEMS = [
   { key: "miniapp", label: "📱 مینی‌اپ", style: "success" }, // فقط وقتی مینی‌اپ از پنل روشن باشه نمایش داده میشه
   { key: "lookup", label: "🔎 استعلام/تمدید اشتراک قبلی", style: "primary" },
   { key: "lang", label: "🌐 زبان", style: "primary" },
+  { key: "agent", label: "🧑‍💼 پنل نمایندگی", style: "success" },
   { key: "admin", label: "🛠 پنل مدیریت", style: "primary" },
 ];
 const MENU_BY_KEY = Object.fromEntries(MENU_ITEMS.map((m) => [m.key, m]));
 // چیدمان پیش‌فرض منوی اصلی (هر آرایه = یک ردیف). ادمین از پنل وب می‌تونه عوضش کنه (cfg.layout)
-const DEFAULT_MENU_LAYOUT = [["buy", "renew"], ["trial", "wheel"], ["services", "wallet"], ["referral", "pricing"], ["support", "tutorial"], ["lookup", "lang"], ["miniapp"], ["admin"]];
+const DEFAULT_MENU_LAYOUT = [["buy", "renew"], ["trial", "wheel"], ["services", "wallet"], ["referral", "pricing"], ["support", "tutorial"], ["lookup", "lang"], ["agent"], ["miniapp"], ["admin"]];
 const COLOR_EMOJI = { primary: "🟦", success: "🟩", danger: "🟥", none: "⬜" };
 const COLOR_NAME = { primary: "آبی", success: "سبز", danger: "قرمز", none: "بدون رنگ" };
 const VALID_STYLES = ["primary", "success", "danger", "none"];
@@ -1355,6 +1357,8 @@ async function sendHome(env, chatId, userId, welcome) {
   }
   return sendMessage(env, chatId, welcome, keyboard);
 }
+const publicBase = (env) => String(env.PUBLIC_URL || (env.RAILWAY_PUBLIC_DOMAIN ? `https://${env.RAILWAY_PUBLIC_DOMAIN}` : "")).replace(/\/+$/, "");
+const agentHooks = (env) => ({ ...ticketHooks, getPanel, getSetting, stateGet, stateSet, base: publicBase(env) });
 const languageMenu = () => ({ reply_markup: { inline_keyboard: twoColumns(Object.entries(LANGS).map(([k, name]) => ({ text: name, callback_data: `lang:${k}` }))) } });
 
 async function continueStart(env, tgUser, chatId) {
@@ -1850,6 +1854,21 @@ async function handleMessage(env, message) {
     });
     await sendMessage(env, chatId, lines.join("\n\n"));
     return;
+  }
+
+  if (mk === "agent") {
+    await showAgentMenu(env, chatId, userId, agentHooks(env));
+    return;
+  }
+  if (isAdmin(env, userId) && !mk) {
+    const st = await getAdminState(env, userId);
+    if (st && JSON.parse(st).action === "agent_price") {
+      const price = Number(String(text).replace(/[۰-۹]/g, (d) => "۰۱۲۳۴۵۶۷۸۹".indexOf(d)).replace(/[^0-9]/g, ""));
+      await clearAdminState(env, userId);
+      await setSetting(env, "agent_default_price", String(price || 0));
+      await sendMessage(env, chatId, price ? `✅ قیمت هر گیگ: ${fmtMoney(price)}. درخواست نمایندگی فعاله.` : "درخواست نمایندگی خاموش شد.");
+      return;
+    }
   }
 
   if (mk === "lang" || text === "/lang") {
@@ -3120,6 +3139,11 @@ async function handleCallback(env, cq) {
     return;
   }
 
+  if (data.startsWith("ag:")) {
+    await handleAgentCallback(env, cq, agentHooks(env));
+    return;
+  }
+
   if (data.startsWith("pl:")) {
     const [, id, ...rest] = data.split(":");
     const plugin = (await activePlugins(env, getSetting)).find((p) => p.id === id);
@@ -3865,6 +3889,11 @@ async function handleAdminCallback(env, cq, chatId, messageId, adminId, data) {
   }
 
   if (action === "agents") {
+    if (parts[2] === "price") {
+      await setAdminState(env, chatId, { action: "agent_price" });
+      await editMessageText(env, chatId, messageId, "📦 قیمت هر گیگ برای نماینده‌های جدید رو بفرست (تومان). عدد ۰ = بستن درخواست‌ها.");
+      return;
+    }
     const id = Number(parts[2]) || 0;
     let { agents } = await adminAgents(env, null, getPanel);
     let a = agents.find((x) => x.id === id);
@@ -3885,6 +3914,7 @@ async function handleAdminCallback(env, cq, chatId, messageId, adminId, data) {
       text = `🧑‍💼 <b>پنل نماینده‌ها</b>\n\n${agents.length ? "برای شارژ، نماینده رو انتخاب کن." : "هنوز نماینده‌ای نساختی."}\nساخت نماینده و تعیین رمز از پنل وب انجام میشه.${base ? `\n\nورود نماینده‌ها: ${base}/agent` : ""}`;
       for (const x of agents.slice(0, 30)) rows.push([{ text: `${x.enabled ? "🟢" : "⚪️"} ${x.username} — ${fmtMoney(Math.round(x.balance))}`, callback_data: `adm:agents:${x.id}` }]);
       if (base) rows.push([{ text: "➕ ساخت نماینده (پنل وب)", url: `${base}/panel#/agents` }]);
+      rows.push([{ text: `⚙️ قیمت درخواست‌ها: ${fmtMoney(Number(await getSetting(env, "agent_default_price", "0")))}`, callback_data: "adm:agents:price" }]);
       rows.push([{ text: "🔙 برگشت", callback_data: "adm:g:users", style: "none" }]);
     }
     await editMessageText(env, chatId, messageId, text, { reply_markup: { inline_keyboard: rows } });

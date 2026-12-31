@@ -352,7 +352,7 @@ let AGD=null;
 PAGES.agents=async el=>{
   AGD=await api("/api/agents");
   const link=location.origin+"/agent", rows=AGD.agents;
-  el.innerHTML=head("پنل نماینده‌ها","ساخت نماینده، شارژ کیف پول و مصرف هر کدام",`<button class="btn" data-a="agentbrand">${ic("sliders")}ظاهر پنل نماینده</button><button class="btn pri" data-a="agentedit">${ic("plus")}نماینده‌ی جدید</button>`)+
+  el.innerHTML=head("پنل نماینده‌ها","ساخت نماینده، شارژ کیف پول و مصرف هر کدام",`<button class="btn" data-a="agentcats">${ic("box")}دسته‌بندی‌ها</button><button class="btn" data-a="agentbrand">${ic("sliders")}ظاهر پنل نماینده</button><button class="btn pri" data-a="agentedit">${ic("plus")}نماینده‌ی جدید</button>`)+
   `<div class="gr3" style="margin-bottom:18px"><div class="card kpi"><div class="l">نماینده‌ها</div><div class="v">${fa(rows.length)}</div></div><div class="card kpi gr"><div class="l">موجودی کل (تومان)</div><div class="v">${fa(Math.round(rows.reduce((n,a)=>n+a.balance,0)))}</div></div><div class="card kpi am"><div class="l">مصرف کل (گیگ)</div><div class="v">${fa((rows.reduce((n,a)=>n+a.used,0)/1073741824).toFixed(1))}</div></div></div>
   <div class="card"><div class="pd" style="margin-bottom:12px">لینک ورود نماینده‌ها: <a href="/agent" target="_blank" class="mono" dir="ltr">${esc(link)}</a></div>`+
   (rows.length?`<div class="list">${rows.map(a=>`<div class="it"><div class="main-c"><div class="t">${esc(a.username)}</div><div class="m">هر گیگ ${fa(a.price)} · مصرف ${fa((a.used/1073741824).toFixed(2))} گیگ (${fa(Math.round(a.spent))} تومان) · ${fa(a.users)} کاربر</div></div>${chip(fa(Math.round(a.balance))+" تومان",a.balance>0?"ok":"er")}${a.enabled?"":chip("غیرفعال","wa")}<button class="btn sm" data-a="agentedit" data-id="${a.id}">شارژ / ویرایش</button></div>`).join("")}</div>`:empty("هنوز نماینده‌ای نساختی","users"))+`</div>`;
@@ -368,6 +368,23 @@ A.agentedit=el=>{
     field("شارژ کیف پول (تومان)",inp("charge","",{num:1}),"برای کم کردن، عدد منفی بنویس")+
     `<div class="sr"><span>فعال باشه</span>${sw("enabled",!a||a.enabled)}</div>`,
     [{t:"ذخیره",c:"pri",f:async c=>{const f=formData(m.root);await agentSave({...f,panels:[...m.root.querySelectorAll(".agp:checked")].map(x=>x.value),id:a?.id,price:nd(f.price),charge:nd(f.charge||"0"),enabled:!!m.root.querySelector('[name="enabled"]').checked},c)}}]);
+};
+A.agentcats=()=>{
+  const list=AGD.categories;
+  const m=openModal("دسته‌بندی‌ها",(list.length?`<div class="list">${list.map(c=>`<div class="it"><div class="main-c"><div class="t">${esc(c.name)}</div><div class="m">${c.factor===1?"بدون ضریب":"ضریب "+c.factor}</div></div><button class="btn sm" data-a="agentcat" data-id="${c.id}">ویرایش</button></div>`).join("")}</div>`:empty("هنوز دسته‌ای نیست","box")),
+    [{t:"دسته‌ی جدید",c:"pri",f:c=>{c();A.agentcat({dataset:{}})}}]);
+};
+A.agentcat=el=>{
+  $$(".ov").forEach(o=>o.remove());
+  const c=AGD.categories.find(x=>x.id===el.dataset.id);
+  const m=openModal(c?"ویرایش دسته":"دسته‌ی جدید",
+    field("اسم دسته",inp("name",c?.name||"",{ph:"مثلاً تک لوکیشن / مولتی لوکیشن"}))+field("پنل",sel("panel_id",AGD.panels.map(p=>[p.id,p.name]),c?.panel_id))+
+    field("ضریب مصرف",inp("factor",c?.factor||1,{num:1}),"۱ = بدون ضریب. ۱٫۵ یعنی هر گیگ، ۱٫۵ برابر قیمت از نماینده کم میشه")+`<div class="pd" style="margin:8px 0">گروه‌های PasarGuard این دسته (هیچ‌کدوم = همه)</div><div id="catg"></div>`,
+    [{t:"ذخیره",c:"pri",f:async done=>{const f=formData(m.root);await agentSave({category:{id:c?.id,name:f.name,panel_id:f.panel_id,factor:nd(f.factor),groups:[...m.root.querySelectorAll(".agg:checked")].map(x=>x.value)}},done)}},
+     ...(c?[{t:"حذف دسته",f:async done=>{await agentSave({category:{id:c.id,remove:true}},done)}}]:[])]);
+  const select=m.root.querySelector('[name="panel_id"]');
+  const draw=()=>{const p=AGD.panels.find(x=>String(x.id)===select.value);m.root.querySelector("#catg").innerHTML=(p?.groups||[]).map(g=>`<div class="sr"><span>${esc(g.name)}</span><span class="sw"><input type="checkbox" class="agg" value="${g.id}" ${c&&c.groups.includes(g.id)?"checked":""}><i></i></span></div>`).join("")||`<div class="pd">گروهی پیدا نشد</div>`};
+  select.onchange=draw;draw();
 };
 A.agentbrand=()=>{
   const b=AGD.brand;
