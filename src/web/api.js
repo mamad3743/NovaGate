@@ -2,6 +2,7 @@ import { userTicketButtons } from "../tickets.js";
 import { DEFAULT_REMINDERS } from "../reengage.js";
 import { newSecret, topupLimits } from "../pay.js";
 import { compile, parsePlugins } from "../plugins.js";
+import { adminAgents } from "../agent.js";
 /**
  * پنل وب مدیریت ربات — API + صفحه
  * مسیرها: /panel (صفحه)، /panel/login?t= (لینک ورود از ربات)، /api/* (JSON)
@@ -678,6 +679,11 @@ R("GET", "/api/settings", async ({ env, I }) => {
 });
 
 const TG_HTML_OK = /^(?:[^<]|<\/?(?:b|strong|i|em|u|ins|s|strike|del|code|pre|a(?: href="[^"]*")?|tg-spoiler|blockquote)>)*$/;
+R("GET", "/api/agents", async ({ env, I }) => json({ ok: true, ...(await adminAgents(env, null, I.getPanel)) }));
+R("POST", "/api/agents", async ({ env, body, I }) => {
+  const r = await adminAgents(env, await body(), I.getPanel);
+  return r.error ? err(r.error) : json({ ok: true, ...r });
+});
 R("GET", "/api/plugins", async ({ env, I }) => json({ ok: true, plugins: parsePlugins(await I.getSetting(env, "plugins", "[]")) }));
 R("POST", "/api/plugins", async ({ env, body, I }) => {
   const b = await body();

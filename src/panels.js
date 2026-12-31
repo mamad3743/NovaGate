@@ -139,7 +139,7 @@ async function mzToken(panel, force = false) {
   return r.json.access_token;
 }
 
-async function mzReq(panel, method, path, jsonBody) {
+export async function mzReq(panel, method, path, jsonBody) {
   let r;
   for (let attempt = 0; attempt < 2; attempt++) {
     const token = await mzToken(panel, attempt > 0);
