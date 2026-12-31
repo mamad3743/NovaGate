@@ -17,6 +17,7 @@ import { LANGS, pairsFor, toPersian, parseLinks } from "./i18n.js";
 import { translatePayload, sourceOf } from "./translate.js";
 import { railwayStatus, lastChanceBackup, railwayToken } from "./railway.js";
 import { activePlugins, runPlugin, PLUGIN_PAGE } from "./plugins.js";
+import { handleAgent, startBilling } from "./agent.js";
 import { checkServices, dailyReport, makeOffer, offerPrice, useOffer, ensureExtras } from "./extras.js";
 import { handleTicketCallback, handleTicketMessage, supportButtons } from "./tickets.js";
 import { PANEL_TYPES, hydratePanel, randomId, isIpHost, customPort, panelCreateUser, panelUsage, panelRenew, panelTest, panelFindUser, panelRenewExisting, ownsSubscription, clearPanelCache } from "./panels.js";
@@ -4893,7 +4894,7 @@ export const internals = {
   PANEL_TYPES, panelTest, isIpHost,
   startBroadcast, stopBroadcast, runBroadcastTick, stateGet, stateDelete,
   loadSvcNames, loadExtForUser, listProducts, listCategories, panelUsage, panelFindUser,
-  dumpDatabaseSql, gzipText, sendBackupToLog, performTransfer, findTransferTarget,
+  getPanel, dumpDatabaseSql, gzipText, sendBackupToLog, performTransfer, findTransferTarget,
 };
 
 // ---------- Worker entry ----------
@@ -4992,6 +4993,9 @@ export default {
 
     // ---------- پنل وب ----------
     if (url.pathname === "/") return Response.redirect(`${url.origin}/panel`, 302);
+    startBilling(env, getPanel); // کسر مصرف نماینده‌ها هر ۵ دقیقه
+    const agentResponse = await handleAgent(request, env, getPanel);
+    if (agentResponse) return agentResponse;
     if (url.pathname === "/panel/plugins") return new Response(PLUGIN_PAGE, { headers: { "content-type": "text/html; charset=utf-8", "x-frame-options": "DENY" } });
     if (url.pathname === "/panel" || url.pathname.startsWith("/panel/") || url.pathname.startsWith("/api/")) {
       return handleWeb(request, env, ctx, internals);

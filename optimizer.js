@@ -1,169 +1,135 @@
 /**
- * بهینه‌ساز درخواست‌های خروجی روی Railway
- * ----------------------------------------
- * ۱) تلگرام: صف با سقف نرخ (جهانی ~۲۵ در ثانیه + فاصله‌ی کوتاه برای هر چت) و تلاش مجدد خودکار روی 429 (retry_after)
- *    ← پیام همگانی برای هزاران کاربر بدون خطای Flood کار می‌کنه.
- * ۲) درخواست‌های GET یکسان و هم‌زمان (مثل استعلام مصرف از پنل‌ها) فقط «یک بار» ارسال میشن (coalescing).
- * ۳) تایم‌اوت پیش‌فرض ۲۵ ثانیه روی همه‌ی درخواست‌های خروجی.
- * ۴) آپدیت‌های ورودی تلگرام: حذف تکراری‌ها (update_id) + صف ترتیبی برای هر کاربر (جلوگیری از race روی state) + سقف هم‌زمانی.
+ * بهینه‌ساز درخواست‌ها (مشترک بین Cloudflare و Railway)
+ * ----------------------------------------------------
+ * ۱) همه‌ی تنظیمات ربات (جدول settings) با «یک» کوئری خونده میشه و در حافظه کش میشه
+ *    (به‌جای یک کوئری برای هر getSetting) ← کمتر شدن تماس‌های D1 در هر درخواست.
+ * ۲) اگه KV به Worker وصل باشه، یه نسخه‌ی مشترک (snapshot) از تنظیمات توی KV هم نگه داشته میشه
+ *    تا isolate های مختلف بدون رفتن سراغ D1 تنظیمات رو بگیرن. KV فقط موقع «تغییر تنظیمات» نوشته میشه
+ *    (سقف نوشتن KV روی پلن رایگان ۱۰۰۰ بار در روزه).
+ * ۳) شمارنده‌های سبک برای نمایش در پنل (hit/miss).
+ *
+ * KV اختیاریه؛ اگه نباشه همه‌چی فقط با کش حافظه کار می‌کنه.
  */
-export const ostats = {
-  tgSent: 0, tg429: 0, tgQueued: 0, coalesced: 0, outbound: 0, timeouts: 0,
-  updates: 0, dupes: 0, queueMax: 0,
-};
 
-const realFetch = globalThis.fetch.bind(globalThis);
-const GLOBAL_PER_SEC = 25;
-const CHAT_GAP_MS = 350;
+const MEM_TTL = 15_000; // ms
+const KV_KEY = "settings:snap";
+const KV_TTL = 3600; // s — خودترمیمی: اگه کسی مستقیم دیتابیس رو دستکاری کرد، حداکثر یک ساعت بعد درست میشه
 
-let tokens = GLOBAL_PER_SEC;
-let lastRefill = Date.now();
-const waiters = [];
-const chatNext = new Map();
+export const stats = { memHit: 0, kvHit: 0, dbLoad: 0, kvWrite: 0, kvErr: 0, invalidations: 0 };
 
-function refill() {
-  const now = Date.now();
-  tokens = Math.min(GLOBAL_PER_SEC, tokens + ((now - lastRefill) / 1000) * GLOBAL_PER_SEC);
-  lastRefill = now;
-}
-async function acquire(chatKey) {
-  // فاصله‌ی هر چت
-  if (chatKey) {
-    const now = Date.now();
-    const at = Math.max(now, chatNext.get(chatKey) || 0);
-    chatNext.set(chatKey, at + CHAT_GAP_MS);
-    if (chatNext.size > 5000) for (const [k, v] of chatNext) if (v < now) chatNext.delete(k);
-    if (at > now) await new Promise((r) => setTimeout(r, at - now));
-  }
-  for (;;) {
-    refill();
-    if (tokens >= 1) {
-      tokens -= 1;
-      return;
-    }
-    ostats.tgQueued++;
-    await new Promise((r) => setTimeout(r, Math.ceil(((1 - tokens) / GLOBAL_PER_SEC) * 1000) + 5));
-  }
+let snap = null; // { map, exp }
+let inflight = null;
+
+async function fromDb(env) {
+  stats.dbLoad++;
+  const { results } = await env.DB.prepare("SELECT key, value FROM settings WHERE key NOT IN ('install_cfg','install_pending')").all(); // توکن/رمز نصب‌کننده توی کش و KV نمیره
+  const map = {};
+  for (const r of results || []) map[r.key] = r.value;
+  return map;
 }
 
-const SEND_RE = /\/bot[^/]+\/(send\w+|edit\w+|copyMessage|forwardMessage|createForumTopic)$/;
-async function chatKeyOf(init) {
+async function kvPut(env, map) {
+  if (!env.KV) return;
   try {
-    const b = init?.body;
-    if (typeof b === "string") return String(JSON.parse(b).chat_id ?? "");
-    if (b instanceof FormData) return String(b.get("chat_id") ?? "");
-  } catch {}
-  return "";
+    await env.KV.put(KV_KEY, JSON.stringify(map), { expirationTtl: KV_TTL });
+    stats.kvWrite++;
+  } catch {
+    stats.kvErr++;
+  }
 }
 
-const inflight = new Map();
-
-async function optimizedFetch(input, init = {}) {
-  const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-  const u = new URL(url);
-  const method = (init.method || (typeof input === "object" && input.method) || "GET").toUpperCase();
-  const withTimeout = (i) => (i.signal ? i : { ...i, signal: AbortSignal.timeout(25000) });
-  ostats.outbound++;
-
-  if (u.hostname === "api.telegram.org") {
-    const isSend = SEND_RE.test(u.pathname);
-    const key = isSend ? await chatKeyOf(init) : "";
-    for (let attempt = 0; attempt < 4; attempt++) {
-      if (isSend) await acquire(key);
-      let res;
+export async function loadSettings(env) {
+  const now = Date.now();
+  if (snap && snap.exp > now) {
+    stats.memHit++;
+    return snap.map;
+  }
+  if (inflight) return inflight; // چند درخواست همزمان = یک بار بارگذاری
+  inflight = (async () => {
+    let map = null;
+    if (env.KV) {
       try {
-        res = await realFetch(url, withTimeout(init));
-      } catch (e) {
-        if (e?.name === "TimeoutError") ostats.timeouts++;
-        throw e;
+        const j = await env.KV.get(KV_KEY, "json");
+        if (j && typeof j === "object") {
+          map = j;
+          stats.kvHit++;
+        }
+      } catch {
+        stats.kvErr++;
       }
-      if (isSend) ostats.tgSent++;
-      if (res.status === 429 && attempt < 3) {
-        ostats.tg429++;
-        const j = await res.clone().json().catch(() => ({}));
-        const wait = Math.min(30, Number(j?.parameters?.retry_after) || 2);
-        await new Promise((r) => setTimeout(r, wait * 1000 + 100));
-        continue;
-      }
-      return res;
     }
-  }
-
-  if (method === "GET" && !init.signal) {
-    const k = `${url}|${JSON.stringify(init.headers || {})}`;
-    const hit = inflight.get(k);
-    if (hit) {
-      ostats.coalesced++;
-      return (await hit).clone();
+    if (!map) {
+      map = await fromDb(env);
+      await kvPut(env, map);
     }
-    const p = realFetch(url, withTimeout(init));
-    inflight.set(k, p);
-    try {
-      return (await p).clone();
-    } finally {
-      inflight.delete(k);
-    }
-  }
+    snap = { map, exp: Date.now() + MEM_TTL };
+    return map;
+  })();
   try {
-    return await realFetch(url, withTimeout(init));
-  } catch (e) {
-    if (e?.name === "TimeoutError") ostats.timeouts++;
-    throw e;
+    return await inflight;
+  } finally {
+    inflight = null;
   }
 }
 
-export function installFetchOptimizer() {
-  globalThis.fetch = optimizedFetch;
+export async function getSettingCached(env, key, fallback = "") {
+  const map = await loadSettings(env);
+  return Object.prototype.hasOwnProperty.call(map, key) && map[key] !== null ? map[key] : fallback;
 }
 
-// ---------- صف آپدیت‌های ورودی ----------
-const seen = new Map(); // update_id -> ts
-const chains = new Map(); // key -> Promise
-let running = 0;
-const MAX_CONCURRENT = 24;
-const pending = [];
-
-function acquireSlot() {
-  if (running < MAX_CONCURRENT) {
-    running++;
-    return Promise.resolve();
-  }
-  return new Promise((res) => pending.push(res));
-}
-function releaseSlot() {
-  const next = pending.shift();
-  if (next) next();
-  else running--;
+export async function setSettingCached(env, key, value) {
+  await env.DB.prepare(
+    `INSERT INTO settings (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`
+  ).bind(key, value).run();
+  // کش رو همین‌جا به‌روز می‌کنیم (بدون کوئری اضافه)
+  const map = { ...(snap?.map || (await fromDb(env))) };
+  map[key] = value;
+  snap = { map, exp: Date.now() + MEM_TTL };
+  await kvPut(env, map);
 }
 
-export function enqueueUpdate(update, process) {
-  ostats.updates++;
-  const id = update.update_id;
-  const now = Date.now();
-  if (id !== undefined) {
-    if (seen.has(id)) {
-      ostats.dupes++;
-      return;
-    }
-    seen.set(id, now);
-    if (seen.size > 5000) for (const [k, t] of seen) if (now - t > 600000) seen.delete(k);
-  }
-  const from = update.message?.from?.id || update.callback_query?.from?.id || update.chat_member?.from?.id;
-  const key = from ? `u${from}` : `x${id}`;
-  const prev = chains.get(key) || Promise.resolve();
-  const next = prev.then(async () => {
-    await acquireSlot();
+/** بعد از ریستور/تغییر مستقیم دیتابیس صدا زده میشه */
+export async function invalidateSettings(env) {
+  stats.invalidations++;
+  snap = null;
+  if (env.KV) {
     try {
-      await process(update);
-    } catch (e) {
-      console.error("update failed", e);
-    } finally {
-      releaseSlot();
+      await env.KV.delete(KV_KEY);
+    } catch {
+      stats.kvErr++;
     }
-  });
-  chains.set(key, next);
-  ostats.queueMax = Math.max(ostats.queueMax, chains.size);
-  next.finally(() => {
-    if (chains.get(key) === next) chains.delete(key);
-  });
+  }
+}
+
+/** کش عمومی کوچک (حافظه ← KV) برای چیزهای سنگین مثل آمار Cloudflare */
+const memCache = new Map();
+export async function cacheJson(env, key, ttlSec, loader) {
+  const now = Date.now();
+  const m = memCache.get(key);
+  if (m && m.exp > now) return m.v;
+  if (env.KV) {
+    try {
+      const j = await env.KV.get(`c:${key}`, "json");
+      if (j) {
+        memCache.set(key, { v: j, exp: now + Math.min(ttlSec, 60) * 1000 });
+        return j;
+      }
+    } catch {
+      stats.kvErr++;
+    }
+  }
+  const v = await loader();
+  memCache.set(key, { v, exp: now + ttlSec * 1000 });
+  if (env.KV) {
+    try {
+      await env.KV.put(`c:${key}`, JSON.stringify(v), { expirationTtl: Math.max(60, ttlSec) });
+      stats.kvWrite++;
+    } catch {
+      stats.kvErr++;
+    }
+  }
+  return v;
+}
+export function dropCache(key) {
+  memCache.delete(key);
 }
