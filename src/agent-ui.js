@@ -43,9 +43,10 @@ const modal=(title,...kids)=>{const d=$("dlg");d.replaceChildren(el("h3",{textCo
 const daysLeft=(u)=>u.expire?Math.ceil((u.expire*1000-Date.now())/864e5):null;
 const copy=(t)=>navigator.clipboard.writeText(t).then(()=>toast("کپی شد"),()=>toast("کپی نشد"));
 
-function createDialog(){const n=field("اسم کاربر (انگلیسی ۳ تا ۱۶)"),g=field("حجم (GB)","number"),d=field("مدت (روز) — خالی = نامحدود","number");
+const randomName=()=>Array.from(crypto.getRandomValues(new Uint8Array(8)),b=>"abcdefghijkmnpqrstuvwxyz23456789"[b%32]).join("");
+function createDialog(){const n=field("اسم کاربر (انگلیسی ۳ تا ۱۶)","text",randomName()),dice=button("🎲 اسم تصادفی",()=>n.value=randomName()),sv=el("select",{style:"width:100%;margin:5px 0"},...(data.panels||[]).map(p=>el("option",{value:p.id,textContent:"سرور: "+p.name}))),g=field("حجم (GB)","number"),d=field("مدت (روز) — خالی = نامحدود","number");
 const preset=el("div",{className:"row chips"},...[10,30,50,100].map(v=>button(v+" GB",()=>{g.value=v;d.value=30})));
-modal("کاربر جدید",n,preset,g,d,button("ساخت",()=>act({action:"create",name:n.value,gb:g.value,days:d.value}),"main"))}
+modal("کاربر جدید",n,dice,sv,preset,g,d,button("ساخت",()=>act({action:"create",panel_id:sv.value,name:n.value,gb:g.value,days:d.value}),"main"))}
 function editDialog(u){const g=field("حجم کل (GB)","number",+u.total.toFixed(2)),d=field("تمدید: چند روز از امروز (خالی = بدون تغییر)","number");
 modal(""+u.username,g,el("div",{className:"row"},...[5,10,20].map(v=>button("+"+v+" GB",()=>g.value=+(+g.value+v).toFixed(2)))),d,button("ذخیره",()=>act({action:"edit",username:u.username,gb:g.value,days:d.value}),"main"))}
 function linkDialog(u){modal(""+u.username,el("img",{src:"/agent/api/qr?u="+encodeURIComponent(u.username),alt:"QR"}),el("input",{value:u.link,readOnly:true,dir:"ltr"}),button("کپی لینک",()=>copy(u.link),"main"))}
@@ -60,7 +61,7 @@ modal(u.username,d("لینک و QR",()=>linkDialog(u)),d("ویرایش",()=>edit
 function userCard(u){const left=daysLeft(u),pct=u.total?Math.min(100,u.used/u.total*100):0;
 const wide=(t,f,c)=>button(t,f,"wide "+(c||""));
 return el("div",{className:"card user"},
-el("div",{className:"row"},el("div",{className:"av",textContent:u.username.split("_").pop().slice(0,1)}),el("div",{},el("b",{textContent:u.username,dir:"ltr"}),el("div",{className:"dot "+u.status,textContent:"● "+(STATUS[u.status]||"—")}))),
+el("div",{className:"row"},el("div",{className:"av",textContent:u.username.split("_").pop().slice(0,1)}),el("div",{},el("b",{textContent:u.username,dir:"ltr"}),el("div",{className:"dot "+u.status,textContent:"● "+(STATUS[u.status]||"—")+((data.panels||[]).length>1?" • "+u.panel:"")}))),
 el("div",{},el("b",{textContent:gig(u.used)+" از "+gig(u.total)+" گیگ"}),el("div",{className:"bar"},el("i",{className:u.status==="active"?"ok":"",style:"width:"+pct+"%"})),el("small",{textContent:""+(left===null?"بدون انقضا":left>0?fa(left)+" روز باقی‌مانده":"تموم شده")})),
 el("div",{className:"row"},wide("لینک و QR",()=>linkDialog(u)),wide("ویرایش",()=>editDialog(u)),el("button",{className:"wide sw"+(u.status==="active"?" on":""),title:"خاموش / روشن",onclick:()=>act({action:"toggle",username:u.username})}),wide("ریست",()=>confirmDialog("ریست مصرف "+u.username,{action:"reset",username:u.username})),wide("حذف",()=>confirmDialog("حذف "+u.username,{action:"delete",username:u.username}),"red"),button("⋮",()=>menuDialog(u))))}
 function drawList(){const list=data.users.filter(u=>u.username.toLowerCase().includes(query.toLowerCase())&&(filter==="all"||(filter==="on"?u.status==="active":filter==="off"?u.status!=="active":daysLeft(u)!==null&&daysLeft(u)<=3||u.total&&u.used/u.total>=.8)));

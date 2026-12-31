@@ -16,7 +16,11 @@ const hashPass = async (pass, salt = hex(crypto.getRandomValues(new Uint8Array(8
 export async function ensureAgents(env) {
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS agents (id INTEGER PRIMARY KEY, username TEXT UNIQUE, pass TEXT, panel_id INTEGER, price REAL, balance REAL DEFAULT 0, spent REAL DEFAULT 0, used REAL DEFAULT 0, enabled INTEGER DEFAULT 1)").run();
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS agent_users (username TEXT PRIMARY KEY, agent_id INTEGER, billed REAL DEFAULT 0, off INTEGER DEFAULT 0)").run();
+  // ستون‌های چند پنلی (برای نصب‌های قبلی)
+  for (const sql of ["ALTER TABLE agents ADD COLUMN panels TEXT", "ALTER TABLE agent_users ADD COLUMN panel_id INTEGER"]) await env.DB.prepare(sql).run().catch(() => {});
 }
+const allowed = (a) => String(a.panels || a.panel_id).split(",").map(Number).filter(Boolean);
+const panelOf = (env, a, row, getPanel) => getPanel(env, row.panel_id || a.panel_id);
 const userPath = (u) => `/api/user/${encodeURIComponent(u)}`;
 const usersOf = async (env, id) => (await env.DB.prepare("SELECT * FROM agent_users WHERE agent_id=?").bind(id).all()).results || [];
 const agentById = (env, id) => env.DB.prepare("SELECT * FROM agents WHERE id=?").bind(id).first();
@@ -43,16 +47,15 @@ async function bill(env, a, panel, row) {
 // حساب کردن مصرف و خاموش/روشن کردن سرویس‌ها بر اساس موجودی
 export async function syncAgent(env, id, getPanel) {
   let a = await agentById(env, id);
-  const panel = a && (await getPanel(env, a.panel_id));
-  if (!panel) return;
+  if (!a) return;
   const rows = await usersOf(env, id);
-  for (const row of rows) await bill(env, a, panel, row).catch((e) => console.error("agent bill", e.message));
+  for (const row of rows) await panelOf(env, a, row, getPanel).then((panel) => panel && bill(env, a, panel, row)).catch((e) => console.error("agent bill", e.message));
   a = await agentById(env, id);
   const active = a.enabled && a.balance > 0;
   for (const row of rows) {
     // off=1 یعنی سیستم خاموشش کرده؛ خاموش‌شده‌ی دستی (off=2) دوباره روشن نمیشه
     if (active ? row.off !== 1 : row.off !== 0) continue;
-    const r = await mzReq(panel, "PUT", userPath(row.username), { status: active ? "active" : "disabled" }).catch(() => null);
+    const r = await panelOf(env, a, row, getPanel).then((panel) => panel && mzReq(panel, "PUT", userPath(row.username), { status: active ? "active" : "disabled" })).catch(() => null);
     if (r?.ok) await env.DB.prepare("UPDATE agent_users SET off=? WHERE username=?").bind(active ? 0 : 1, row.username).run();
   }
 }
@@ -107,15 +110,21 @@ export async function adminAgents(env, b, getPanel) {
     if (!id) {
       const name = String(b.username || "").toLowerCase();
       if (!/^[a-z0-9]{3,12}$/.test(name) || !pass) return { error: "نام کاربری ۳ تا ۱۲ حرف/عدد انگلیسی و رمز لازمه" };
-      const panel = await getPanel(env, Number(b.panel_id));
-      if (!["pasarguard", "marzban"].includes(panel?.type)) return { error: "پنل PasarGuard انتخاب کن" };
+      const panel = await getPanel(env, Number([].concat(b.panels || b.panel_id)[0]));
+      if (!["pasarguard", "marzban"].includes(panel?.type)) return { error: "حداقل یک پنل PasarGuard انتخاب کن" };
       if (await env.DB.prepare("SELECT id FROM agents WHERE username=?").bind(name).first()) return { error: "این نام کاربری هست" };
       id = (await env.DB.prepare("INSERT INTO agents (username, pass, panel_id, price) VALUES (?,?,?,?)").bind(name, await hashPass(pass), panel.id, price).run()).meta.last_row_id;
     } else if (pass) await env.DB.prepare("UPDATE agents SET pass=? WHERE id=?").bind(await hashPass(pass), id).run();
+    if (b.panels) {
+      const ids = [];
+      for (const x of [].concat(b.panels)) if (["pasarguard", "marzban"].includes((await getPanel(env, Number(x)))?.type)) ids.push(Number(x));
+      if (!ids.length) return { error: "حداقل یک پنل PasarGuard انتخاب کن" };
+      await env.DB.prepare("UPDATE agents SET panels=?, panel_id=? WHERE id=?").bind(ids.join(","), ids[0], id).run();
+    }
     await env.DB.prepare("UPDATE agents SET price=?, balance=balance+?, enabled=? WHERE id=?").bind(price, charge, b.enabled === false ? 0 : 1, id).run();
     await syncAgent(env, id, getPanel);
   }
-  const agents = (await env.DB.prepare("SELECT a.id, a.username, a.price, a.balance, a.spent, a.used, a.enabled, (SELECT COUNT(*) FROM agent_users u WHERE u.agent_id=a.id) AS users FROM agents a").all()).results;
+  const agents = (await env.DB.prepare("SELECT a.id, a.panel_id, a.panels, a.username, a.price, a.balance, a.spent, a.used, a.enabled, (SELECT COUNT(*) FROM agent_users u WHERE u.agent_id=a.id) AS users FROM agents a").all()).results;
   const panels = (await env.DB.prepare("SELECT id, name FROM panels WHERE type IN ('pasarguard','marzban')").all()).results;
   return { agents, panels, brand: await brandOf(env) };
 }
@@ -132,7 +141,8 @@ const fails = new Map(); // محدودیت تلاش ورود
 
 export async function handleAgent(request, env, getPanel) {
   const path = new URL(request.url).pathname;
-  if (path === "/agent" || path === "/panel/agents") return new Response(path === "/agent" ? withExtras(AGENT_PAGE) : PAGE(false), { headers: { "content-type": "text/html; charset=utf-8", "x-frame-options": "DENY" } });
+  if (path === "/panel/agents") return new Response(null, { status: 302, headers: { location: "/panel#/agents" } });
+  if (path === "/agent") return new Response(withExtras(AGENT_PAGE), { headers: { "content-type": "text/html; charset=utf-8", "x-frame-options": "DENY" } });
   if (path.startsWith("/agent/font/")) return new Response(Uint8Array.from(atob(path.endsWith("bold") ? BOLD : REGULAR), (c) => c.charCodeAt(0)), { headers: { "content-type": "font/ttf", "cache-control": "public, max-age=2592000" } });
   if (!path.startsWith("/agent/api")) return null;
   await ensureAgents(env);
@@ -154,9 +164,7 @@ export async function handleAgent(request, env, getPanel) {
   }
   let a = await session(env, request);
   if (!a) return json({ error: "وارد شو" }, 401);
-  const panel = await getPanel(env, a.panel_id);
-  if (!panel) return json({ error: "پنل در دسترس نیست" }, 500);
-  const linkOf = (u) => {
+  const linkOf = (u, panel) => {
     const link = u.subscription_url || "";
     return link.startsWith("/") ? panel.base_url.replace(/\/+$/, "") + link : link;
   };
@@ -164,8 +172,9 @@ export async function handleAgent(request, env, getPanel) {
   try {
     if (path === "/agent/api/qr") {
       const name = new URL(request.url).searchParams.get("u");
-      const own = await env.DB.prepare("SELECT username FROM agent_users WHERE username=? AND agent_id=?").bind(name, a.id).first();
-      const link = own && linkOf((await mzReq(panel, "GET", userPath(own.username))).json || {});
+      const own = await env.DB.prepare("SELECT * FROM agent_users WHERE username=? AND agent_id=?").bind(name, a.id).first();
+      const panel = own && (await panelOf(env, a, own, getPanel));
+      const link = panel && linkOf((await mzReq(panel, "GET", userPath(own.username))).json || {}, panel);
       return link ? new Response(qrPng(link), { headers: { "content-type": "image/png" } }) : json({ error: "پیدا نشد" }, 404);
     }
     if (post) {
@@ -180,12 +189,17 @@ export async function handleAgent(request, env, getPanel) {
         if (!(a.balance > 0)) return json({ error: "موجودی نداری" }, 402);
         if (!/^[a-zA-Z0-9]{3,16}$/.test(b.name || "") || !(gb > 0)) return json({ error: "اسم (انگلیسی ۳ تا ۱۶) و حجم رو درست بنویس" }, 400);
         const username = `${a.username}_${b.name}`;
+        const panelId = Number(b.panel_id) || allowed(a)[0];
+        const panel = allowed(a).includes(panelId) && (await getPanel(env, panelId));
+        if (!panel) return json({ error: "این پنل برای تو فعال نیست" }, 403);
         await panelCreateUser(panel, { username, gb, days, note: `agent:${a.username}` });
-        await env.DB.prepare("INSERT OR REPLACE INTO agent_users (username, agent_id) VALUES (?,?)").bind(username, a.id).run();
+        await env.DB.prepare("INSERT OR REPLACE INTO agent_users (username, agent_id, panel_id) VALUES (?,?,?)").bind(username, a.id, panelId).run();
       } else {
         // فقط کاربرهای خود همین نماینده
         const row = await env.DB.prepare("SELECT * FROM agent_users WHERE username=? AND agent_id=?").bind(String(b.username), a.id).first();
         if (!row) return json({ error: "پیدا نشد" }, 404);
+        const panel = await panelOf(env, a, row, getPanel);
+        if (!panel) return json({ error: "پنل در دسترس نیست" }, 500);
         const exists = await bill(env, a, panel, row); // اول مصرف حساب میشه
         let r;
         if (b.action === "delete") {
@@ -214,36 +228,18 @@ export async function handleAgent(request, env, getPanel) {
     await syncAgent(env, a.id, getPanel);
     a = await agentById(env, a.id);
     const users = await Promise.all((await usersOf(env, a.id)).map(async (row) => {
-      const u = (await mzReq(panel, "GET", userPath(row.username))).json || {};
+      const panel = await panelOf(env, a, row, getPanel);
+      const u = (panel && (await mzReq(panel, "GET", userPath(row.username))).json) || {};
       const expire = typeof u.expire === "number" ? u.expire : Date.parse(u.expire || "") / 1000 || 0;
-      return { username: row.username, used: (u.used_traffic || 0) / GB, total: (u.data_limit || 0) / GB, status: u.status, expire, link: linkOf(u), note: String(u.note || "").startsWith("agent:") ? "" : u.note || "" };
+      return { username: row.username, used: (u.used_traffic || 0) / GB, total: (u.data_limit || 0) / GB, status: u.status, expire, link: panel ? linkOf(u, panel) : "", panel: panel?.name || "", note: String(u.note || "").startsWith("agent:") ? "" : u.note || "" };
     }));
-    return json({ me: { username: a.username, balance: a.balance, price: a.price, spent: a.spent, usedGb: a.used / GB }, users });
+    const panels = [];
+    for (const id of allowed(a)) {
+      const p = await getPanel(env, id);
+      if (p) panels.push({ id, name: p.name });
+    }
+    return json({ panels, me: { username: a.username, balance: a.balance, price: a.price, spent: a.spent, usedGb: a.used / GB }, users });
   } catch (e) {
     return json({ error: String(e?.message || e).slice(0, 200) }, 502);
   }
 }
-
-const PAGE = (agent) => `<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${agent ? "پنل نماینده" : "مدیریت نماینده‌ها"}</title>
-<style>body{font-family:system-ui;background:#12101c;color:#eee;max-width:640px;margin:auto;padding:14px}input,select,button{font:inherit;box-sizing:border-box;width:100%;margin:4px 0;padding:9px;border-radius:9px;border:1px solid #443a66;background:#1c1930;color:#eee}button{background:#7c3aed}.c{background:#1a1730;border-radius:12px;padding:10px;margin:10px 0;overflow-wrap:anywhere}</style>
-<h2>${agent ? "پنل نماینده" : "مدیریت نماینده‌ها"}</h2><p id="msg"></p><div id="top"></div><div id="list"></div>
-<script>
-const AG=${agent},$=i=>document.getElementById(i),n=v=>Math.round(v||0).toLocaleString("fa-IR");
-const api=async(u,b)=>{const r=await fetch(u,b?{method:"POST",headers:{"x-panel":"1","content-type":"application/json"},body:JSON.stringify(b)}:{});const j=await r.json();if(!r.ok||j.error){const e=new Error(j.error||"خطا");e.status=r.status;throw e}return j};
-const el=(tag,text)=>{const e=document.createElement(tag);if(text)e.textContent=text;return e};
-const inp=(ph,v,type)=>{const e=el("input");e.placeholder=ph;e.value=v??"";if(type)e.type=type;return e};
-const run=async f=>{$("msg").textContent="...";try{await f();await load();$("msg").textContent=""}catch(e){$("msg").textContent="⚠️ "+e.message}};
-const btn=(t,f)=>{const b=el("button",t);b.onclick=()=>run(f);return b};
-const card=(...c)=>{const d=el("div");d.className="c";d.append(...c);return d};
-function brandForm(x){const nm=inp("اسم برند",x.name),tg=inp("شعار",x.tagline),lg=inp("آدرس لوگو (https، خالی = پیش‌فرض)",x.logo),cl=inp("",x.color||"#7c3aed","color");const th=el("select");th.add(new Option("پوسته‌ی نئون","neon"));th.add(new Option("پوسته‌ی مینیمال","minimal"));th.value=x.theme;return card(el("b","🎨 ظاهر پنل نماینده"),nm,tg,lg,cl,th,btn("ذخیره‌ی ظاهر",()=>api("/api/agents",{brand:{name:nm.value,tagline:tg.value,logo:lg.value,color:cl.value,theme:th.value}})))}
-function login(){const u=inp("نام کاربری"),p=inp("رمز","","password");$("list").replaceChildren();$("top").replaceChildren(card(u,p,btn("ورود",()=>api("/agent/api/login",{username:u.value,pass:p.value}))))}
-function agentForm(a,panels){const u=inp("نام کاربری",a?.username),p=inp(a?"رمز جدید (خالی = بدون تغییر)":"رمز"),price=inp("قیمت هر گیگ (تومان)",a?.price,"number"),ch=inp("شارژ کیف پول (منفی = کسر)","","number"),sel=el("select"),on=el("select");(panels||[]).forEach(x=>sel.add(new Option(x.name,x.id)));on.add(new Option("فعال","1"));on.add(new Option("غیرفعال","0"));on.value=a&&!a.enabled?"0":"1";
-return card(...(a?[el("b",a.username+" — موجودی "+n(a.balance)+" | مصرف "+(a.used/1073741824).toFixed(2)+" GB ("+n(a.spent)+" تومان) | "+a.users+" کاربر")]:[el("b","نماینده‌ی جدید"),u,sel]),p,price,ch,on,btn("ذخیره",()=>api("/api/agents",{id:a?.id,username:u.value,panel_id:sel.value,pass:p.value,price:price.value,charge:ch.value,enabled:on.value==="1"})))}
-async function load(){try{
-if(!AG){const j=await api("/api/agents");$("top").replaceChildren(el("p","لینک ورود نماینده‌ها: "+location.origin+"/agent"),agentForm(null,j.panels),brandForm(j.brand));$("list").replaceChildren(...j.agents.map(a=>agentForm(a)));return}
-const j=await api("/agent/api/me"),m=j.me,name=inp("اسم کاربر (انگلیسی)"),gb=inp("حجم GB","","number"),days=inp("روز (خالی = نامحدود)","","number");
-$("top").replaceChildren(card(el("b","💰 موجودی: "+n(m.balance)+" تومان | هر گیگ "+n(m.price)+" | خرج‌شده "+n(m.spent))),card(name,gb,days,btn("➕ ساخت کاربر",()=>api("/agent/api/do",{action:"create",name:name.value,gb:gb.value,days:days.value}))));
-$("list").replaceChildren(...j.users.map(u=>{const g=inp("حجم جدید GB",u.total,"number"),d=inp("تمدید: روز از امروز","","number"),act=(action,x)=>api("/agent/api/do",{action,username:u.username,...x});return card(el("b",u.username+" — "+u.used.toFixed(2)+" / "+u.total.toFixed(1)+" GB — "+u.status),el("div",u.link),g,d,btn("ذخیره تغییر",()=>act("edit",{gb:g.value,days:d.value})),btn("خاموش / روشن",()=>act("toggle")),btn("حذف",()=>act("delete")))}))
-}catch(e){if(AG&&e.status===401)return login();throw e}}
-run(async()=>{});
-</script></html>`;
