@@ -4,11 +4,11 @@ export const AGENT_PAGE = `<!doctype html><html lang="fa" dir="rtl"><head><meta 
 @font-face{font-family:V;src:url(/agent/font/regular)}@font-face{font-family:V;font-weight:600 900;src:url(/agent/font/bold)}
 :root{--a:#5eead4;--bg:#0d1015;--s:#151920;--s2:#1c212a;--l:#ffffff12;--m:#8b93a5;--on:#06231e}*{box-sizing:border-box}
 body{margin:0;font-family:V,system-ui,sans-serif;font-size:14px;color:#eef1f6;background:var(--bg);min-height:100vh;-webkit-font-smoothing:antialiased}
-main{max-width:1080px;margin:auto;padding:30px 18px}small{color:var(--m)}h1,h3{margin:8px 0}
-.card{background:linear-gradient(145deg,var(--s),color-mix(in srgb,var(--s2) 45%,var(--s)));border:1px solid var(--l);border-radius:20px;padding:20px;box-shadow:0 12px 36px #0003}
+main{max-width:920px;margin:auto;padding:24px 16px}small{color:var(--m)}h1,h3{margin:8px 0}
+.card{background:var(--s);border-radius:16px;padding:18px}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.sp{justify-content:space-between}
 input,button{font:inherit;color:inherit;border:1px solid transparent;border-radius:10px;background:var(--s2);padding:9px 14px}
-input{width:100%;margin:5px 0;padding:13px 15px;background:var(--s2);border:1px solid var(--l)}input:focus{outline:0;border-color:var(--a)}button{cursor:pointer;transition:.18s;border:1px solid var(--l)}button:active{transform:scale(.97)}button:hover{border-color:var(--l);background:#252b36}
+input{width:100%;margin:5px 0;padding:12px 14px}input:focus{outline:0;border-color:var(--a)}button{cursor:pointer;transition:.15s}button:hover{border-color:var(--l);background:#252b36}
 .main,.main:hover{background:var(--a);color:var(--on);font-weight:700}.red{color:#fb7185}
 .head{padding:0;background:none;margin-bottom:22px}.head button{background:none;color:var(--m)}
 .av{width:38px;height:38px;border-radius:12px;background:color-mix(in srgb,var(--a) 14%,transparent);color:var(--a);display:grid;place-items:center;font-weight:700;text-transform:uppercase;flex:none}
@@ -18,7 +18,7 @@ input{width:100%;margin:5px 0;padding:13px 15px;background:var(--s2);border:1px 
 .stats .card{background:none;border-inline-start:1px solid var(--l);border-radius:0}.stats .card:first-child{border:0}.stats b{display:block;font-size:22px;margin-top:4px}.stats .money b{color:var(--a)}
 .pill{background:none;color:var(--m);border-radius:30px;padding:6px 14px}.pill.on{background:var(--s2);color:#fff}
 .bar{height:4px;background:var(--l);border-radius:4px;overflow:hidden;margin:6px 0}.bar i{display:block;height:100%;background:var(--m)}.bar i.ok{background:var(--a)}
-.user{display:grid;grid-template-columns:190px 1fr auto;gap:22px;align-items:center;margin:10px 0;padding:18px 20px;transition:.2s}.user:hover{transform:translateY(-2px);border-color:var(--a)}
+.user{display:grid;grid-template-columns:190px 1fr auto;gap:22px;align-items:center;margin:8px 0;padding:14px 18px}
 .dot{font-size:12px;color:var(--m)}.dot.active{color:var(--a)}
 .sw{width:44px;height:26px;border-radius:30px;padding:3px;display:flex;direction:ltr}.sw::after{content:"";width:18px;height:18px;border-radius:50%;background:var(--m)}.sw.on,.sw.on:hover{background:var(--a);justify-content:flex-end}.sw.on::after{background:var(--on)}
 dialog{border:1px solid var(--l);border-radius:20px;background:var(--s);color:inherit;width:min(420px,94vw);padding:22px}dialog::backdrop{background:#000a;backdrop-filter:blur(4px)}dialog>button{margin-top:8px;width:100%}
@@ -43,11 +43,10 @@ const modal=(title,...kids)=>{const d=$("dlg");d.replaceChildren(el("h3",{textCo
 const daysLeft=(u)=>u.expire?Math.ceil((u.expire*1000-Date.now())/864e5):null;
 const copy=(t)=>navigator.clipboard.writeText(t).then(()=>toast("کپی شد"),()=>toast("کپی نشد"));
 
-function randomName(){const a=["nova","shadow","pixel","rapid","silent","orbit","cloud","viper","neon","frost","storm","ghost","alpha","cyber","delta","echo"];const b=["fox","wolf","hawk","byte","wave","star","link","core","zone","dash","moon","flux","ray","net","pro"];return a[Math.floor(Math.random()*a.length)]+b[Math.floor(Math.random()*b.length)]+Math.floor(10+Math.random()*90)}
-function createDialog(){const n=field("اسم کاربر (انگلیسی ۳ تا ۱۶)"),g=field("حجم (GB)","number"),d=field("مدت (روز) — خالی = نامحدود","number");
-const random=button("🎲 ساخت اسم رندوم",()=>{n.value=randomName();n.focus()});
+const randomName=()=>Array.from(crypto.getRandomValues(new Uint8Array(8)),b=>"abcdefghijkmnpqrstuvwxyz23456789"[b%32]).join("");
+function createDialog(){const n=field("اسم کاربر (انگلیسی ۳ تا ۱۶)","text",randomName()),dice=button("🎲 اسم تصادفی",()=>n.value=randomName()),sv=el("select",{style:"width:100%;margin:5px 0"},...(data.panels||[]).map(p=>el("option",{value:p.id,textContent:"سرور: "+p.name}))),g=field("حجم (GB)","number"),d=field("مدت (روز) — خالی = نامحدود","number");
 const preset=el("div",{className:"row chips"},...[10,30,50,100].map(v=>button(v+" GB",()=>{g.value=v;d.value=30})));
-modal("کاربر جدید",n,el("div",{className:"row"},random),preset,g,d,button("ساخت",()=>act({action:"create",name:n.value,gb:g.value,days:d.value}),"main"))}
+modal("کاربر جدید",n,dice,sv,preset,g,d,button("ساخت",()=>act({action:"create",panel_id:sv.value,name:n.value,gb:g.value,days:d.value}),"main"))}
 function editDialog(u){const g=field("حجم کل (GB)","number",+u.total.toFixed(2)),d=field("تمدید: چند روز از امروز (خالی = بدون تغییر)","number");
 modal(""+u.username,g,el("div",{className:"row"},...[5,10,20].map(v=>button("+"+v+" GB",()=>g.value=+(+g.value+v).toFixed(2)))),d,button("ذخیره",()=>act({action:"edit",username:u.username,gb:g.value,days:d.value}),"main"))}
 function linkDialog(u){modal(""+u.username,el("img",{src:"/agent/api/qr?u="+encodeURIComponent(u.username),alt:"QR"}),el("input",{value:u.link,readOnly:true,dir:"ltr"}),button("کپی لینک",()=>copy(u.link),"main"))}
@@ -62,7 +61,7 @@ modal(u.username,d("لینک و QR",()=>linkDialog(u)),d("ویرایش",()=>edit
 function userCard(u){const left=daysLeft(u),pct=u.total?Math.min(100,u.used/u.total*100):0;
 const wide=(t,f,c)=>button(t,f,"wide "+(c||""));
 return el("div",{className:"card user"},
-el("div",{className:"row"},el("div",{className:"av",textContent:u.username.split("_").pop().slice(0,1)}),el("div",{},el("b",{textContent:u.username,dir:"ltr"}),el("div",{className:"dot "+u.status,textContent:"● "+(STATUS[u.status]||"—")}))),
+el("div",{className:"row"},el("div",{className:"av",textContent:u.username.split("_").pop().slice(0,1)}),el("div",{},el("b",{textContent:u.username,dir:"ltr"}),el("div",{className:"dot "+u.status,textContent:"● "+(STATUS[u.status]||"—")+((data.panels||[]).length>1?" • "+u.panel:"")}))),
 el("div",{},el("b",{textContent:gig(u.used)+" از "+gig(u.total)+" گیگ"}),el("div",{className:"bar"},el("i",{className:u.status==="active"?"ok":"",style:"width:"+pct+"%"})),el("small",{textContent:""+(left===null?"بدون انقضا":left>0?fa(left)+" روز باقی‌مانده":"تموم شده")})),
 el("div",{className:"row"},wide("لینک و QR",()=>linkDialog(u)),wide("ویرایش",()=>editDialog(u)),el("button",{className:"wide sw"+(u.status==="active"?" on":""),title:"خاموش / روشن",onclick:()=>act({action:"toggle",username:u.username})}),wide("ریست",()=>confirmDialog("ریست مصرف "+u.username,{action:"reset",username:u.username})),wide("حذف",()=>confirmDialog("حذف "+u.username,{action:"delete",username:u.username}),"red"),button("⋮",()=>menuDialog(u))))}
 function drawList(){const list=data.users.filter(u=>u.username.toLowerCase().includes(query.toLowerCase())&&(filter==="all"||(filter==="on"?u.status==="active":filter==="off"?u.status!=="active":daysLeft(u)!==null&&daysLeft(u)<=3||u.total&&u.used/u.total>=.8)));

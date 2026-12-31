@@ -17,7 +17,7 @@ import { LANGS, pairsFor, toPersian, parseLinks } from "./i18n.js";
 import { translatePayload, sourceOf } from "./translate.js";
 import { railwayStatus, lastChanceBackup, railwayToken } from "./railway.js";
 import { activePlugins, runPlugin, PLUGIN_PAGE } from "./plugins.js";
-import { handleAgent, startBilling } from "./agent.js";
+import { handleAgent, startBilling, adminAgents } from "./agent.js";
 import { checkServices, dailyReport, makeOffer, offerPrice, useOffer, ensureExtras } from "./extras.js";
 import { handleTicketCallback, handleTicketMessage, supportButtons } from "./tickets.js";
 import { PANEL_TYPES, hydratePanel, randomId, isIpHost, customPort, panelCreateUser, panelUsage, panelRenew, panelTest, panelFindUser, panelRenewExisting, ownsSubscription, clearPanelCache } from "./panels.js";
@@ -410,7 +410,7 @@ function mainMenuKeyboard(admin) {
 
 const ADMIN_GROUPS = {
   shop: ["🛍 فروشگاه", [["📦 محصولات", "products"], ["🔌 پنل‌های VPN", "panels"], ["🧾 رسیدها", "orders"], ["💳 شماره کارت", "cardset"]]],
-  users: ["👥 کاربران", [["👤 مدیریت کاربران", "users"], ["🔎 استعلام اشتراک", "sub"], ["📢 پیام همگانی", "broadcast"], ["🌍 کانال اجباری", "channels"], ["🤝 پورسانت معرف", "refset"], ["🎰 گردونه", "wheelset"], ["⏰ یادآوری خودکار", "remind"], ["🎫 تیکت‌ها", "tickets"]]],
+  users: ["👥 کاربران", [["👤 مدیریت کاربران", "users"], ["🔎 استعلام اشتراک", "sub"], ["📢 پیام همگانی", "broadcast"], ["🌍 کانال اجباری", "channels"], ["🤝 پورسانت معرف", "refset"], ["🎰 گردونه", "wheelset"], ["⏰ یادآوری خودکار", "remind"], ["🎫 تیکت‌ها", "tickets"], ["🧑‍💼 پنل نماینده‌ها", "agents"]]],
   look: ["🎨 ظاهر و متن‌ها", [["🌈 رنگ اصلی", "theme"], ["🔘 دکمه‌ها", "ui"], ["👋 خوش‌آمدگویی", "welcome"], ["📜 قوانین", "rules"], ["💬 نوع منو", "rich"], ["☎️ پشتیبانی و آموزش", "texts"]]],
   system: ["⚙️ سیستم", [["📊 آمار", "stats"], ["💾 بکاپ", "backup"], ["📣 گروه گزارش", "log"], ["🤖 خودکارها", "auto"], ["☁️ حساب Railway", "railway"]]],
 };
@@ -3861,6 +3861,33 @@ async function handleAdminCallback(env, cq, chatId, messageId, adminId, data) {
     const rows = [["both", "هر دو منو"], ["inline", "فقط داخل پیام"], ["keyboard", "فقط منوی پایین"]].map(([k, label]) => [{ text: `${k === now ? "✅ " : ""}${label}`, callback_data: `adm:rich:${k}` }]);
     rows.push([{ text: "🔙 برگشت", callback_data: "adm:g:look", style: "none" }]);
     await editMessageText(env, chatId, messageId, "💬 <b>نوع منوی ربات</b>\n\nتغییر از /start بعدی دیده میشه.", { reply_markup: { inline_keyboard: rows } });
+    return;
+  }
+
+  if (action === "agents") {
+    const id = Number(parts[2]) || 0;
+    let { agents } = await adminAgents(env, null, getPanel);
+    let a = agents.find((x) => x.id === id);
+    if (a && parts[3]) {
+      const charge = parts[3] === "t" ? 0 : Number(parts[3]);
+      ({ agents } = await adminAgents(env, { id, price: a.price, charge, enabled: parts[3] === "t" ? !a.enabled : !!a.enabled }, getPanel));
+      a = agents.find((x) => x.id === id);
+    }
+    const base = String(env.PUBLIC_URL || (env.RAILWAY_PUBLIC_DOMAIN ? `https://${env.RAILWAY_PUBLIC_DOMAIN}` : "")).replace(/\/+$/, "");
+    const rows = [];
+    let text;
+    if (a) {
+      text = `🧑‍💼 <b>${escapeHtml(a.username)}</b>${a.enabled ? "" : " (غیرفعال)"}\n\n💰 موجودی: ${fmtMoney(Math.round(a.balance))}\n📦 هر گیگ: ${fmtMoney(a.price)}\n📊 مصرف: ${(a.used / 1024 ** 3).toFixed(2)} گیگ\n👥 کاربر: ${a.users}`;
+      rows.push([50000, 100000, 500000].map((v) => ({ text: `+${v / 1000} هزار`, callback_data: `adm:agents:${id}:${v}` })));
+      rows.push([{ text: a.enabled ? "⛔️ غیرفعال کردن" : "✅ فعال کردن", callback_data: `adm:agents:${id}:t`, style: a.enabled ? "danger" : "success" }]);
+      rows.push([{ text: "🔙 برگشت", callback_data: "adm:agents", style: "none" }]);
+    } else {
+      text = `🧑‍💼 <b>پنل نماینده‌ها</b>\n\n${agents.length ? "برای شارژ، نماینده رو انتخاب کن." : "هنوز نماینده‌ای نساختی."}\nساخت نماینده و تعیین رمز از پنل وب انجام میشه.${base ? `\n\nورود نماینده‌ها: ${base}/agent` : ""}`;
+      for (const x of agents.slice(0, 30)) rows.push([{ text: `${x.enabled ? "🟢" : "⚪️"} ${x.username} — ${fmtMoney(Math.round(x.balance))}`, callback_data: `adm:agents:${x.id}` }]);
+      if (base) rows.push([{ text: "➕ ساخت نماینده (پنل وب)", url: `${base}/panel#/agents` }]);
+      rows.push([{ text: "🔙 برگشت", callback_data: "adm:g:users", style: "none" }]);
+    }
+    await editMessageText(env, chatId, messageId, text, { reply_markup: { inline_keyboard: rows } });
     return;
   }
 
