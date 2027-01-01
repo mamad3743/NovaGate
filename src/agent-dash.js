@@ -6,58 +6,7 @@ const CSS = String.raw`
 .side button{background:none;text-align:right}.side button.on{background:linear-gradient(90deg,var(--a),#4c1d95);box-shadow:0 0 18px var(--l)}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}.line{display:flex;justify-content:space-between;gap:8px;padding:10px 0;border-bottom:1px solid var(--l)}
 .badge{background:#e11d48;color:#fff;border-radius:20px;padding:0 6px;font-size:11px;margin-inline-start:4px}
-@media(max-width:860px){.shell{display:block}.side{display:none}.two{grid-template-columns:1fr}.neon .nav{display:flex}.neon main{padding-bottom:90px}}
-/* بازطراحی بصری داشبورد نمایندگی */
-.neon main{max-width:1560px;padding:22px 24px 90px}
-.neon .shell{grid-template-columns:252px minmax(0,1fr);gap:20px}
-.neon .side{top:16px;min-height:calc(100vh - 32px);padding:20px 14px;background:linear-gradient(160deg,#10092aee,#080719f2 72%);border:1px solid #7136d866;border-radius:24px;box-shadow:0 18px 55px #0008,inset 0 1px #ffffff12}
-.neon .side .logo{width:78px;height:78px;border-radius:23px;margin:4px auto 8px;font-size:35px;background:linear-gradient(145deg,#8b5cf6,#4c1d95);box-shadow:0 0 32px #8b5cf677}
-.neon .side>b{font-size:17px;margin:0 0 22px;color:#f5edff}
-.neon .side button{width:100%;min-height:45px;padding:10px 13px;border:1px solid transparent;border-radius:13px;color:#c9b9e8;text-align:right;display:flex;align-items:center;gap:10px;background:transparent}
-.neon .side button:hover{background:#8b5cf61c;border-color:#8b5cf633;color:white}
-.neon .side button.on{background:linear-gradient(105deg,#7c3aed,#4c1d95);border-color:#b78aff;box-shadow:0 5px 24px #7c3aed55;color:white}
-.neon .head{min-height:70px;padding:10px 18px;margin:0 0 20px;border:1px solid #7136d855;border-radius:18px;background:linear-gradient(100deg,#0c0920ed,#171039e8);box-shadow:0 10px 30px #0004}
-.neon .head .brand{font-size:18px;color:#fff}
-.neon .head button{border:1px solid #8b5cf633;border-radius:11px;padding:9px 13px;color:#ddd0ff;background:#ffffff08}
-.neon .head button:hover{background:#7c3aed33}
-.neon .stats{grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;background:none;margin:0 0 18px}
-.neon .stats .card{min-height:132px;border:1px solid #7136d866;border-radius:18px!important;padding:20px 18px 32px;background:linear-gradient(145deg,#171039ee,#0b0820f2);box-shadow:0 10px 28px #0004;overflow:hidden}
-.neon .stats .card:first-child{border:1px solid #7136d866}
-.neon .stats .card small{font-size:12px;color:#b9a9d7}
-.neon .stats .card b{font-size:clamp(19px,2vw,27px);color:#f7f1ff;margin-top:9px}
-.neon .stats .money{background:linear-gradient(145deg,#102b2c,#0b1722)!important;border-color:#14b8a666!important}
-.neon .stats .money b{color:#5eead4}
-.neon .card{background:linear-gradient(145deg,#130d30ed,#0b0820f5);border:1px solid #7136d866;border-radius:18px;box-shadow:0 12px 30px #0004}
-.neon .two{grid-template-columns:1.1fr .9fr;gap:16px;margin-top:16px}
-.neon .two>.card{min-height:245px;padding:19px}
-.neon .two>.card>b{display:block;font-size:16px;color:#f3eaff;padding-bottom:14px;border-bottom:1px solid #ffffff12}
-.neon .line{align-items:center;padding:12px 2px;border-bottom:1px solid #ffffff10;color:#e8ddfb}
-.neon .line:last-child{border-bottom:0}
-.neon .line small{color:#a99ac8}
-.neon .shell>div{min-width:0}
-.neon .shell>div>.card{padding:20px;border-radius:20px}
-.neon .shell svg{max-width:100%;height:auto}
-.neon .pill{border:1px solid #7543b955;background:#ffffff06;color:#cdbde8}
-.neon .pill.on{background:linear-gradient(120deg,#7c3aed,#581c87);border-color:#b78aff;color:white;box-shadow:0 0 16px #7c3aed55}
-.neon .tools{padding:12px 14px;margin:14px 0;background:#110b2a;border:1px solid #7136d844;border-radius:16px}
-.neon .tools select{background:#1c123b;border:1px solid #7543b955;color:#eee}
-.neon .user{background:linear-gradient(120deg,#151034,#0c0920);border:1px solid #7136d855;border-radius:16px;padding:16px 18px}
-.neon .user:hover{border-color:#a855f7;box-shadow:0 8px 26px #7c3aed33}
-.neon .av{background:linear-gradient(145deg,#6d28d9,#31205d);color:#fff}
-.neon .bar{height:7px;background:#ffffff14;border-radius:20px}
-.neon .bar i{background:linear-gradient(90deg,#7c3aed,#c084fc);border-radius:20px}
-.neon .bar i.ok{background:linear-gradient(90deg,#059669,#5eead4)}
-.neon .main,.neon .main:hover{background:linear-gradient(110deg,#7c3aed,#a855f7 55%,#6d28d9);background-size:100% 100%;color:#fff;border:1px solid #c084fc;box-shadow:0 6px 22px #7c3aed55}
-.neon .red{color:#fda4af}
-.neon .nav{background:#0d0824ed;border-top:1px solid #7136d8;box-shadow:0 -8px 28px #0008}
-.neon .nav button{background:transparent;color:#d8c7ff}
-.neon .nav button:hover{color:#fff;background:#7c3aed44}
-.neon dialog{background:linear-gradient(145deg,#1a1040,#0b0820);border:1px solid #8b5cf6;color:#f6efff;box-shadow:0 20px 70px #000b}
-.neon dialog input,.neon dialog select{background:#100b27;border:1px solid #7543b966;color:#fff}
-@media(max-width:1050px){.neon .shell{grid-template-columns:210px minmax(0,1fr)}.neon .stats{grid-template-columns:repeat(2,minmax(0,1fr))}.neon .two{grid-template-columns:1fr}}
-@media(max-width:700px){.neon main{padding:12px 12px 86px}.neon .shell{display:block}.neon .side{display:none}.neon .head{padding:9px 11px;gap:6px;flex-wrap:wrap}.neon .stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}.neon .stats .card{min-height:112px;padding:14px 12px 28px}.neon .stats .card b{font-size:19px}.neon .two{grid-template-columns:1fr}.neon .shell>div>.card{padding:14px}.neon .nav{display:flex}.neon .user{grid-template-columns:1fr auto;gap:9px}.neon .user>:nth-child(2){grid-column:1/-1;order:3}}
-
-`;
+@media(max-width:860px){.shell{display:block}.side{display:none}.two{grid-template-columns:1fr}.neon .nav{display:flex}.neon main{padding-bottom:90px}}`;
 
 const JS = String.raw`
 let view="home",range="day",dash=null;
