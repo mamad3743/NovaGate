@@ -17,7 +17,7 @@ import { LANGS, pairsFor, toPersian, parseLinks } from "./i18n.js";
 import { translatePayload, sourceOf } from "./translate.js";
 import { railwayStatus, lastChanceBackup, railwayToken } from "./railway.js";
 import { activePlugins, runPlugin, PLUGIN_PAGE } from "./plugins.js";
-import { showAgentMenu, handleAgentCallback } from "./agent-bot.js";
+import { showAgentMenu, handleAgentCallback, showMine } from "./agent-bot.js";
 import { handleAgent, startBilling, adminAgents } from "./agent.js";
 import { checkServices, dailyReport, makeOffer, offerPrice, useOffer, ensureExtras } from "./extras.js";
 import { handleTicketCallback, handleTicketMessage, supportButtons } from "./tickets.js";
@@ -45,12 +45,13 @@ const MENU_ITEMS = [
   { key: "miniapp", label: "📱 مینی‌اپ", style: "success" }, // فقط وقتی مینی‌اپ از پنل روشن باشه نمایش داده میشه
   { key: "lookup", label: "🔎 استعلام/تمدید اشتراک قبلی", style: "primary" },
   { key: "lang", label: "🌐 زبان", style: "primary" },
-  { key: "agent", label: "🧑‍💼 پنل نمایندگی", style: "success" },
+  { key: "agent", label: "🧑‍💼 ساخت پنل نمایندگی", style: "success" },
+  { key: "mypanel", label: "🗂 پنل من", style: "primary" },
   { key: "admin", label: "🛠 پنل مدیریت", style: "primary" },
 ];
 const MENU_BY_KEY = Object.fromEntries(MENU_ITEMS.map((m) => [m.key, m]));
 // چیدمان پیش‌فرض منوی اصلی (هر آرایه = یک ردیف). ادمین از پنل وب می‌تونه عوضش کنه (cfg.layout)
-const DEFAULT_MENU_LAYOUT = [["buy", "renew"], ["trial", "wheel"], ["services", "wallet"], ["referral", "pricing"], ["support", "tutorial"], ["lookup", "lang"], ["agent"], ["miniapp"], ["admin"]];
+const DEFAULT_MENU_LAYOUT = [["buy", "renew"], ["trial", "wheel"], ["services", "wallet"], ["referral", "pricing"], ["support", "tutorial"], ["lookup", "lang"], ["agent", "mypanel"], ["miniapp"], ["admin"]];
 const COLOR_EMOJI = { primary: "🟦", success: "🟩", danger: "🟥", none: "⬜" };
 const COLOR_NAME = { primary: "آبی", success: "سبز", danger: "قرمز", none: "بدون رنگ" };
 const VALID_STYLES = ["primary", "success", "danger", "none"];
@@ -1558,6 +1559,34 @@ async function runExtras(env) {
   await lastChanceBackup(env, extraHooks).catch(log);
 }
 
+async function grantTrial(env, chatId, userId, trialProduct) {
+  // قفل اتمیک: با کلیک سریع، فقط یک تست ساخته میشه
+  const mark = await env.DB.prepare("UPDATE users SET used_trial=1 WHERE id=? AND used_trial=0").bind(userId).run();
+  if (!(mark.meta && mark.meta.changes > 0)) {
+    await sendMessage(env, chatId, "شما قبلا از تست رایگان استفاده کردید.");
+    return;
+  }
+  const ins = await env.DB.prepare(
+    "INSERT INTO orders (user_id, product_id, type, amount, status, created_at) VALUES (?,?,'purchase',0,'pending',?)"
+  ).bind(userId, trialProduct.id, Date.now()).run();
+  const order = await env.DB.prepare("SELECT * FROM orders WHERE id=?").bind(ins.meta.last_row_id).first();
+  const result = await fulfillPurchase(env, order);
+  if (result.ok) {
+    await logEvent(env, "trial", `🎁 <b>تست رایگان گرفته شد</b>\n👤 ${await logUserTag(env, userId)}\n📦 ${escapeHtml(trialProduct.name)}`);
+  }
+  if (!result.ok) {
+    await env.DB.prepare("UPDATE users SET used_trial=0 WHERE id=?").bind(userId).run();
+    await env.DB.prepare("UPDATE orders SET status='rejected' WHERE id=?").bind(order.id).run();
+    if (result.reason === "out_of_stock") {
+      await sendMessage(env, chatId, "موجودی تست رایگان فعلا تموم شده.");
+      await logEvent(env, "errors", `📭 موجودی تست رایگان تموم شده! (کاربر <code>${userId}</code> تست خواست)`);
+    } else {
+      await sendMessage(env, chatId, "فعلا امکان ساخت سرویس تست نیست. کمی بعد دوباره امتحان کن.");
+      await notifyAdmins(env, `⚠️ خطا در ساخت تست رایگان برای کاربر ${userId}:\n${result.detail || result.reason}`);
+    }
+  }
+}
+
 async function handleMessage(env, message) {
   if (message.chat.type !== "private") {
     await handleGroupMessage(env, message);
@@ -1759,36 +1788,18 @@ async function handleMessage(env, message) {
       await sendMessage(env, chatId, "شما قبلا از تست رایگان استفاده کردید.");
       return;
     }
-    const trialProduct = await env.DB.prepare("SELECT * FROM products WHERE is_trial=1 AND enabled=1 LIMIT 1").first();
-    if (!trialProduct) {
+    const trials = (await env.DB.prepare(
+      "SELECT p.*, c.name AS category FROM products p LEFT JOIN categories c ON c.id=p.category_id WHERE p.is_trial=1 AND p.enabled=1 ORDER BY IFNULL(c.sort_order, 999), p.id"
+    ).all()).results || [];
+    if (!trials.length) {
       await sendMessage(env, chatId, "فعلا تست رایگان فعال نیست.");
       return;
     }
-    // قفل اتمیک: با کلیک سریع، فقط یک تست ساخته میشه
-    const mark = await env.DB.prepare("UPDATE users SET used_trial=1 WHERE id=? AND used_trial=0").bind(userId).run();
-    if (!(mark.meta && mark.meta.changes > 0)) {
-      await sendMessage(env, chatId, "شما قبلا از تست رایگان استفاده کردید.");
-      return;
-    }
-    const ins = await env.DB.prepare(
-      "INSERT INTO orders (user_id, product_id, type, amount, status, created_at) VALUES (?,?,'purchase',0,'pending',?)"
-    ).bind(userId, trialProduct.id, Date.now()).run();
-    const order = await env.DB.prepare("SELECT * FROM orders WHERE id=?").bind(ins.meta.last_row_id).first();
-    const result = await fulfillPurchase(env, order);
-    if (result.ok) {
-      await logEvent(env, "trial", `🎁 <b>تست رایگان گرفته شد</b>\n👤 ${await logUserTag(env, userId)}\n📦 ${escapeHtml(trialProduct.name)}`);
-    }
-    if (!result.ok) {
-      await env.DB.prepare("UPDATE users SET used_trial=0 WHERE id=?").bind(userId).run();
-      await env.DB.prepare("UPDATE orders SET status='rejected' WHERE id=?").bind(order.id).run();
-      if (result.reason === "out_of_stock") {
-        await sendMessage(env, chatId, "موجودی تست رایگان فعلا تموم شده.");
-        await logEvent(env, "errors", `📭 موجودی تست رایگان تموم شده! (کاربر <code>${userId}</code> تست خواست)`);
-      } else {
-        await sendMessage(env, chatId, "فعلا امکان ساخت سرویس تست نیست. کمی بعد دوباره امتحان کن.");
-        await notifyAdmins(env, `⚠️ خطا در ساخت تست رایگان برای کاربر ${userId}:\n${result.detail || result.reason}`);
-      }
-    }
+    if (trials.length === 1) return grantTrial(env, chatId, userId, trials[0]);
+    // چند دسته: کاربر انتخاب می‌کنه (در کل فقط یک تست)
+    const count = (name) => trials.filter((x) => x.category === name).length;
+    const rows = trials.map((x) => [{ text: x.category && count(x.category) === 1 ? x.category : x.name, callback_data: `trial:${x.id}` }]);
+    await sendMessage(env, chatId, "🔑 از کدوم سرویس تست می‌خوای؟ فقط یک تست رایگان داری.", { reply_markup: { inline_keyboard: rows } });
     return;
   }
 
@@ -1856,17 +1867,22 @@ async function handleMessage(env, message) {
     return;
   }
 
+  if (mk === "mypanel") {
+    await showMine(env, chatId, userId, agentHooks(env));
+    return;
+  }
   if (mk === "agent") {
     await showAgentMenu(env, chatId, userId, agentHooks(env));
     return;
   }
   if (isAdmin(env, userId) && !mk) {
     const st = await getAdminState(env, userId);
-    if (st && JSON.parse(st).action === "agent_price") {
-      const price = Number(String(text).replace(/[۰-۹]/g, (d) => "۰۱۲۳۴۵۶۷۸۹".indexOf(d)).replace(/[^0-9]/g, ""));
+    const field = st && { agent_price: "agent_default_price", agent_fee: "agent_fee", agent_intro: "agent_intro", agent_days: "agent_days" }[JSON.parse(st).action];
+    if (field) {
+      const value = field === "agent_intro" ? String(text).slice(0, 1000) : String(Number(String(text).replace(/[۰-۹]/g, (d) => "۰۱۲۳۴۵۶۷۸۹".indexOf(d)).replace(/[^0-9]/g, "")) || 0);
       await clearAdminState(env, userId);
-      await setSetting(env, "agent_default_price", String(price || 0));
-      await sendMessage(env, chatId, price ? `✅ قیمت هر گیگ: ${fmtMoney(price)}. درخواست نمایندگی فعاله.` : "درخواست نمایندگی خاموش شد.");
+      await setSetting(env, field, value);
+      await sendMessage(env, chatId, "✅ ذخیره شد.");
       return;
     }
   }
@@ -3139,6 +3155,15 @@ async function handleCallback(env, cq) {
     return;
   }
 
+  if (data.startsWith("trial:")) {
+    await answerCallback(env, cq.id, "");
+    const { ok, missing } = await checkMembership(env, userId);
+    if (!ok) return sendMessage(env, chatId, "ابتدا عضو کانال(های) زیر بشید:", membershipKeyboard(missing));
+    const product = await env.DB.prepare("SELECT * FROM products WHERE id=? AND is_trial=1 AND enabled=1").bind(Number(data.slice(6))).first();
+    if (!product) return sendMessage(env, chatId, "این تست دیگه فعال نیست.");
+    return grantTrial(env, chatId, userId, product);
+  }
+
   if (data.startsWith("ag:")) {
     await handleAgentCallback(env, cq, agentHooks(env));
     return;
@@ -3889,9 +3914,10 @@ async function handleAdminCallback(env, cq, chatId, messageId, adminId, data) {
   }
 
   if (action === "agents") {
-    if (parts[2] === "price") {
-      await setAdminState(env, chatId, { action: "agent_price" });
-      await editMessageText(env, chatId, messageId, "📦 قیمت هر گیگ برای نماینده‌های جدید رو بفرست (تومان). عدد ۰ = بستن درخواست‌ها.");
+    const ask = { price: "📦 قیمت هر گیگ رو بفرست (تومان). عدد ۰ = بستن ساخت پنل.", fee: "💳 هزینه‌ی ساخت پنل رو بفرست (تومان). عدد ۰ = رایگان.", intro: "📝 متن توضیحات ساخت پنل رو بفرست.", days: "📅 اعتبار هر پنل چند روز باشه؟ عدد ۰ = بدون انقضا. تمدید با همون هزینه‌ی ساخته." }[parts[2]];
+    if (ask) {
+      await setAdminState(env, chatId, { action: `agent_${parts[2]}` });
+      await editMessageText(env, chatId, messageId, ask);
       return;
     }
     const id = Number(parts[2]) || 0;
@@ -3914,7 +3940,9 @@ async function handleAdminCallback(env, cq, chatId, messageId, adminId, data) {
       text = `🧑‍💼 <b>پنل نماینده‌ها</b>\n\n${agents.length ? "برای شارژ، نماینده رو انتخاب کن." : "هنوز نماینده‌ای نساختی."}\nساخت نماینده و تعیین رمز از پنل وب انجام میشه.${base ? `\n\nورود نماینده‌ها: ${base}/agent` : ""}`;
       for (const x of agents.slice(0, 30)) rows.push([{ text: `${x.enabled ? "🟢" : "⚪️"} ${x.username} — ${fmtMoney(Math.round(x.balance))}`, callback_data: `adm:agents:${x.id}` }]);
       if (base) rows.push([{ text: "➕ ساخت نماینده (پنل وب)", url: `${base}/panel#/agents` }]);
-      rows.push([{ text: `⚙️ قیمت درخواست‌ها: ${fmtMoney(Number(await getSetting(env, "agent_default_price", "0")))}`, callback_data: "adm:agents:price" }]);
+      const num = async (k) => fmtMoney(Number(await getSetting(env, k, "0")));
+      rows.push([{ text: `📦 هر گیگ: ${await num("agent_default_price")}`, callback_data: "adm:agents:price" }, { text: `💳 هزینه‌ی ساخت: ${await num("agent_fee")}`, callback_data: "adm:agents:fee" }]);
+      rows.push([{ text: "📝 متن توضیحات", callback_data: "adm:agents:intro" }, { text: `📅 اعتبار: ${(await getSetting(env, "agent_days", "0")) || 0} روز`, callback_data: "adm:agents:days" }]);
       rows.push([{ text: "🔙 برگشت", callback_data: "adm:g:users", style: "none" }]);
     }
     await editMessageText(env, chatId, messageId, text, { reply_markup: { inline_keyboard: rows } });

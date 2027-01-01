@@ -534,7 +534,6 @@ R("POST", "/api/products", async ({ env, body, I }) => {
   // محصول حجم‌دلخواه: مثل خود ربات، قیمت = کمترین بسته (برچسب «از X تومان»)، مدت = کمترین روز، حجم = کمترین گیگ
   const vals = [name, ck ? Math.round(ck.min_gb * ck.price_per_gb + ck.min_days * ck.price_per_day) : price, ck ? ck.min_days : int(b.duration_days, 30), str(b.description, 1500), b.is_trial ? 1 : 0, b.enabled === false || b.enabled === 0 ? 0 : 1,
     b.panel_id ? int(b.panel_id) : null, ck ? ck.min_gb : num(b.data_limit_gb, 0), custom, b.category_id ? int(b.category_id) : null];
-  if (b.is_trial) await env.DB.prepare("UPDATE products SET is_trial=0 WHERE is_trial=1").run(); // فقط یک محصول تست
   if (b.id) {
     await env.DB.prepare(`UPDATE products SET name=?, price=?, duration_days=?, description=?, is_trial=?, enabled=?, panel_id=?, data_limit_gb=?, custom=?, category_id=? WHERE id=?`).bind(...vals, b.id).run();
     return json({ ok: true, id: b.id });

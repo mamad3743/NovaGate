@@ -38,7 +38,7 @@ function productForm(p){
   <div id="pf-custom" style="margin-top:12px" hidden><div class="row2">${field("حداقل گیگ",inp("min_gb",cu.min_gb,{num:1}))}${field("حداکثر گیگ",inp("max_gb",cu.max_gb,{num:1}))}</div><div class="row2">${field("حداقل روز",inp("min_days",cu.min_days,{num:1}))}${field("حداکثر روز",inp("max_days",cu.max_days,{num:1}))}</div><div class="row2">${field("قیمت هر گیگ",inp("price_per_gb",cu.price_per_gb,{num:1}))}${field("قیمت هر روز",inp("price_per_day",cu.price_per_day||0,{num:1}),"اختیاری")}</div></div></section>
   <section data-wstep="2"><div class="row2">${field("اتصال به پنل",sel("panel_id",panelsOpt,p.panel_id||""))}${field("دسته‌بندی",sel("category_id",catOpt,p.category_id||""))}</div>
   <div class="sr"><span>فعال (قابل نمایش برای مشتری)</span>${sw("enabled",p.enabled!==0)}</div>
-  <div class="sr"><div>تست رایگان<small>فقط یک محصول می‌تونه تست رایگان باشه؛ قیمتش رو ۰ بذار</small></div>${sw("is_trial",!!p.is_trial)}</div></section></div>`;
+  <div class="sr"><div>تست رایگان<small>می‌تونی برای هر دسته یک محصول تست بسازی؛ کاربر یکی رو انتخاب می‌کنه. قیمتش رو ۰ بذار</small></div>${sw("is_trial",!!p.is_trial)}</div></section></div>`;
 }
 function openProduct(p){
   const m=openModal(p?"ویرایش محصول":"محصول جدید",productForm(p),[{t:"ذخیره",c:"pri",f:async c=>{
@@ -352,7 +352,7 @@ let AGD=null;
 PAGES.agents=async el=>{
   AGD=await api("/api/agents");
   const link=location.origin+"/agent", rows=AGD.agents;
-  el.innerHTML=head("پنل نماینده‌ها","ساخت نماینده، شارژ کیف پول و مصرف هر کدام",`<button class="btn" data-a="agentcats">${ic("box")}دسته‌بندی‌ها</button><button class="btn" data-a="agentbrand">${ic("sliders")}ظاهر پنل نماینده</button><button class="btn pri" data-a="agentedit">${ic("plus")}نماینده‌ی جدید</button>`)+
+  el.innerHTML=head("پنل نماینده‌ها","ساخت نماینده، شارژ کیف پول و مصرف هر کدام",`<button class="btn" data-a="agentsignup">${ic("sliders")}ساخت پنل در ربات</button><button class="btn" data-a="agentcats">${ic("box")}دسته‌بندی‌ها</button><button class="btn" data-a="agentbrand">${ic("sliders")}ظاهر پنل نماینده</button><button class="btn pri" data-a="agentedit">${ic("plus")}نماینده‌ی جدید</button>`)+
   `<div class="gr3" style="margin-bottom:18px"><div class="card kpi"><div class="l">نماینده‌ها</div><div class="v">${fa(rows.length)}</div></div><div class="card kpi gr"><div class="l">موجودی کل (تومان)</div><div class="v">${fa(Math.round(rows.reduce((n,a)=>n+a.balance,0)))}</div></div><div class="card kpi am"><div class="l">مصرف کل (گیگ)</div><div class="v">${fa((rows.reduce((n,a)=>n+a.used,0)/1073741824).toFixed(1))}</div></div></div>
   <div class="card"><div class="pd" style="margin-bottom:12px">لینک ورود نماینده‌ها: <a href="/agent" target="_blank" class="mono" dir="ltr">${esc(link)}</a></div>`+
   (rows.length?`<div class="list">${rows.map(a=>`<div class="it"><div class="main-c"><div class="t">${esc(a.username)}</div><div class="m">هر گیگ ${fa(a.price)} · مصرف ${fa((a.used/1073741824).toFixed(2))} گیگ (${fa(Math.round(a.spent))} تومان) · ${fa(a.users)} کاربر</div></div>${chip(fa(Math.round(a.balance))+" تومان",a.balance>0?"ok":"er")}${a.enabled?"":chip("غیرفعال","wa")}<button class="btn sm" data-a="agentedit" data-id="${a.id}">شارژ / ویرایش</button></div>`).join("")}</div>`:empty("هنوز نماینده‌ای نساختی","users"))+`</div>`;
@@ -385,6 +385,11 @@ A.agentcat=el=>{
   const select=m.root.querySelector('[name="panel_id"]');
   const draw=()=>{const p=AGD.panels.find(x=>String(x.id)===select.value);m.root.querySelector("#catg").innerHTML=(p?.groups||[]).map(g=>`<div class="sr"><span>${esc(g.name)}</span><span class="sw"><input type="checkbox" class="agg" value="${g.id}" ${c&&c.groups.includes(g.id)?"checked":""}><i></i></span></div>`).join("")||`<div class="pd">گروهی پیدا نشد</div>`};
   select.onchange=draw;draw();
+};
+A.agentsignup=()=>{
+  const s=AGD.signup;
+  const m=openModal("ساخت پنل از داخل ربات",field("توضیحات (قبل از ساخت نشان داده می‌شود)",`<textarea name="intro">${esc(s.intro||"")}</textarea>`)+field("هزینه‌ی ساخت پنل (تومان)",inp("fee",s.fee||"0",{num:1}),"از کیف پول کاربر کم میشه. ۰ = رایگان")+field("قیمت هر گیگ (تومان)",inp("price",s.price||"",{num:1}),"خالی یا ۰ = ساخت پنل بسته است")+field("اعتبار پنل (روز)",inp("days",s.days||"0",{num:1}),"۰ = بدون انقضا. تمدید با همان هزینه‌ی ساخت"),
+    [{t:"ذخیره",c:"pri",f:async c=>{const f=formData(m.root);await agentSave({signup:{intro:f.intro,fee:nd(f.fee||"0"),price:nd(f.price||"0"),days:nd(f.days||"0")}},c)}}]);
 };
 A.agentbrand=()=>{
   const b=AGD.brand;

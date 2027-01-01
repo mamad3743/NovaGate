@@ -4,11 +4,12 @@ import { qrPng } from "./qr.js";
 import { AGENT_PAGE } from "./agent-ui.js";
 import { REGULAR, BOLD } from "./font-assets.js";
 import { withExtras } from "./agent-neon.js";
+import { withDash } from "./agent-dash.js";
 const GB = 1024 ** 3;
 const json = (o, status = 200, headers = {}) => new Response(JSON.stringify(o), { status, headers: { "content-type": "application/json", ...headers } });
 const hex = (b) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, "0")).join("");
 const sha = async (s) => hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)));
-const hashPass = async (pass, salt = hex(crypto.getRandomValues(new Uint8Array(8)))) => {
+export const hashPass = async (pass, salt = hex(crypto.getRandomValues(new Uint8Array(8)))) => {
   const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(pass), "PBKDF2", false, ["deriveBits"]);
   return `${salt}:${hex(await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt: new TextEncoder().encode(salt), iterations: 100000 }, key, 256))}`;
 };
@@ -16,14 +17,44 @@ const hashPass = async (pass, salt = hex(crypto.getRandomValues(new Uint8Array(8
 export async function ensureAgents(env) {
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS agents (id INTEGER PRIMARY KEY, username TEXT UNIQUE, pass TEXT, panel_id INTEGER, price REAL, balance REAL DEFAULT 0, spent REAL DEFAULT 0, used REAL DEFAULT 0, enabled INTEGER DEFAULT 1)").run();
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS agent_users (username TEXT PRIMARY KEY, agent_id INTEGER, billed REAL DEFAULT 0, off INTEGER DEFAULT 0)").run();
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS agent_log (agent_id INTEGER, hour INTEGER, kind TEXT, bytes REAL DEFAULT 0, amount REAL DEFAULT 0, PRIMARY KEY (agent_id, hour, kind))").run();
   // ستون‌های چند پنلی (برای نصب‌های قبلی)
-  for (const sql of ["ALTER TABLE agents ADD COLUMN panels TEXT", "ALTER TABLE agent_users ADD COLUMN panel_id INTEGER", "ALTER TABLE agent_users ADD COLUMN cat TEXT", "ALTER TABLE agent_users ADD COLUMN factor REAL"]) await env.DB.prepare(sql).run().catch(() => {});
+  for (const sql of ["ALTER TABLE agents ADD COLUMN panels TEXT", "ALTER TABLE agent_users ADD COLUMN panel_id INTEGER", "ALTER TABLE agent_users ADD COLUMN cat TEXT", "ALTER TABLE agents ADD COLUMN tg_id INTEGER", "ALTER TABLE agents ADD COLUMN expires_at INTEGER DEFAULT 0", "ALTER TABLE agent_users ADD COLUMN factor REAL"]) await env.DB.prepare(sql).run().catch(() => {});
 }
+export const expired = (a) => a.expires_at > 0 && a.expires_at < Date.now(); // ۰ = بدون انقضا
 const allowed = (a) => String(a.panels || a.panel_id).split(",").map(Number).filter(Boolean);
 const panelOf = (env, a, row, getPanel) => getPanel(env, row.panel_id || a.panel_id);
 const userPath = (u) => `/api/user/${encodeURIComponent(u)}`;
 const usersOf = async (env, id) => (await env.DB.prepare("SELECT * FROM agent_users WHERE agent_id=?").bind(id).all()).results || [];
 const agentById = (env, id) => env.DB.prepare("SELECT * FROM agents WHERE id=?").bind(id).first();
+
+// تاریخچه‌ی ساعتی مصرف و شارژ، برای نمودار و تراکنش‌ها
+export const logAgent = (env, id, kind, amount, bytes = 0) =>
+  env.DB.prepare("INSERT INTO agent_log (agent_id, hour, kind, bytes, amount) VALUES (?,?,?,?,?) ON CONFLICT(agent_id, hour, kind) DO UPDATE SET bytes=bytes+excluded.bytes, amount=amount+excluded.amount")
+    .bind(id, Math.floor(Date.now() / 3600000), kind, bytes, amount).run().catch((e) => console.error("agent log", e.message));
+
+async function dashboard(env, a, range, getPanel) {
+  const HOUR = 3600000, DAY = 86400000, offset = 3.5 * HOUR;
+  const midnight = Math.floor((Date.now() + offset) / DAY) * DAY - offset;
+  const [count, step] = range === "week" ? [7, DAY] : range === "month" ? [30, DAY] : range === "quarter" ? [13, 7 * DAY] : [12, 2 * HOUR];
+  const start = count === 12 ? midnight : midnight + DAY - count * step;
+  const rows = (await env.DB.prepare("SELECT hour, bytes FROM agent_log WHERE agent_id=? AND kind='use' AND hour>=?").bind(a.id, Math.floor(start / HOUR)).all()).results || [];
+  const series = Array.from({ length: count }, (_, i) => {
+    const from = start + i * step, d = new Date(from + offset);
+    return { l: step < DAY ? `${String(d.getUTCHours()).padStart(2, "0")}:00` : d.toLocaleDateString("fa-IR", { month: "numeric", day: "numeric", timeZone: "UTC" }), v: rows.filter((r) => r.hour * HOUR >= from && r.hour * HOUR < from + step).reduce((n, r) => n + r.bytes, 0) / GB };
+  });
+  const recent = ((await env.DB.prepare("SELECT hour, kind, amount FROM agent_log WHERE agent_id=? ORDER BY hour DESC LIMIT 6").bind(a.id).all()).results || []).map((r) => ({ kind: r.kind, amount: r.amount, at: r.hour * HOUR }));
+  const servers = await Promise.all(allowed(a).slice(0, 8).map(async (id) => {
+    const panel = await getPanel(env, id), t = Date.now();
+    try {
+      await fetch(panel.base_url, { signal: AbortSignal.timeout(3000), redirect: "manual" });
+      return { name: panel.name, ok: true, ms: Date.now() - t };
+    } catch {
+      return { name: panel?.name || "-", ok: false };
+    }
+  }));
+  return { series, recent, servers };
+}
 
 // مصرف تازه‌ی یک کاربر رو از موجودی نماینده کم می‌کنه
 async function bill(env, a, panel, row) {
@@ -38,6 +69,7 @@ async function bill(env, a, panel, row) {
     if (c.meta?.changes > 0) {
       const cost = (delta / GB) * a.price * (row.factor || 1); // ضریب دسته‌بندی
       await env.DB.prepare("UPDATE agents SET balance=balance-?, spent=spent+?, used=used+? WHERE id=?").bind(cost, cost, delta, a.id).run();
+      await logAgent(env, a.id, "use", cost, delta);
     }
     row.billed = used;
   }
@@ -51,7 +83,7 @@ export async function syncAgent(env, id, getPanel) {
   const rows = await usersOf(env, id);
   for (const row of rows) await panelOf(env, a, row, getPanel).then((panel) => panel && bill(env, a, panel, row)).catch((e) => console.error("agent bill", e.message));
   a = await agentById(env, id);
-  const active = a.enabled && a.balance > 0;
+  const active = a.enabled && a.balance > 0 && !expired(a);
   for (const row of rows) {
     // off=1 یعنی سیستم خاموشش کرده؛ خاموش‌شده‌ی دستی (off=2) دوباره روشن نمیشه
     if (active ? row.off !== 1 : row.off !== 0) continue;
@@ -83,6 +115,7 @@ async function brandOf(env) {
     name: (await setting(env, "agent_brand")) || (await setting(env, "bot_display_name")) || "پنل نمایندگی",
     tagline: (await setting(env, "agent_tagline")) || "سریع • امن • پایدار",
     logo: await setting(env, "agent_logo"),
+    support: (await setting(env, "support_text")).replace(/<[^>]+>/g, ""),
     color: await setting(env, "agent_color"),
     theme: (await setting(env, "agent_theme")) || "neon",
   };
@@ -120,6 +153,11 @@ async function saveCategory(env, c, getPanel) {
 export async function adminAgents(env, b, getPanel) {
   await ensureAgents(env);
   if (b?.brand) await saveBrand(env, b.brand);
+  else if (b?.signup) {
+    const s = b.signup, num = (v) => String(Math.max(0, Math.round(Number(v) || 0)));
+    for (const [k, v] of [["agent_default_price", num(s.price)], ["agent_fee", num(s.fee)], ["agent_intro", String(s.intro || "").slice(0, 1000)], ["agent_days", num(s.days)]])
+      await env.DB.prepare("INSERT INTO settings (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(k, v).run();
+  }
   else if (b?.category) {
     const error = await saveCategory(env, b.category, getPanel);
     if (error) return { error };
@@ -144,6 +182,7 @@ export async function adminAgents(env, b, getPanel) {
       await env.DB.prepare("UPDATE agents SET panels=?, panel_id=? WHERE id=?").bind(ids.join(","), ids[0], id).run();
     }
     await env.DB.prepare("UPDATE agents SET price=?, balance=balance+?, enabled=? WHERE id=?").bind(price, charge, b.enabled === false ? 0 : 1, id).run();
+    if (charge) await logAgent(env, id, "charge", charge);
     await syncAgent(env, id, getPanel);
   }
   const agents = (await env.DB.prepare("SELECT a.id, a.panel_id, a.panels, a.username, a.price, a.balance, a.spent, a.used, a.enabled, (SELECT COUNT(*) FROM agent_users u WHERE u.agent_id=a.id) AS users FROM agents a").all()).results;
@@ -153,7 +192,7 @@ export async function adminAgents(env, b, getPanel) {
     const r = panel?.type === "pasarguard" ? await mzReq(panel, "GET", "/api/groups").catch(() => null) : null;
     x.groups = (r?.json?.groups || []).map((g) => ({ id: g.id, name: g.name }));
   }
-  return { agents, panels, brand: await brandOf(env), categories: await categories(env) };
+  return { agents, panels, brand: await brandOf(env), categories: await categories(env), signup: { price: await setting(env, "agent_default_price"), fee: await setting(env, "agent_fee"), intro: await setting(env, "agent_intro"), days: await setting(env, "agent_days") } };
 }
 
 // ---------- پنل نماینده ----------
@@ -169,7 +208,7 @@ const fails = new Map(); // محدودیت تلاش ورود
 export async function handleAgent(request, env, getPanel) {
   const path = new URL(request.url).pathname;
   if (path === "/panel/agents") return new Response(null, { status: 302, headers: { location: "/panel#/agents" } });
-  if (path === "/agent") return new Response(withExtras(AGENT_PAGE), { headers: { "content-type": "text/html; charset=utf-8", "x-frame-options": "DENY" } });
+  if (path === "/agent") return new Response(withDash(withExtras(AGENT_PAGE)), { headers: { "content-type": "text/html; charset=utf-8", "x-frame-options": "DENY" } });
   if (path.startsWith("/agent/font/")) return new Response(Uint8Array.from(atob(path.endsWith("bold") ? BOLD : REGULAR), (c) => c.charCodeAt(0)), { headers: { "content-type": "font/ttf", "cache-control": "public, max-age=2592000" } });
   if (!path.startsWith("/agent/api")) return null;
   await ensureAgents(env);
@@ -197,6 +236,7 @@ export async function handleAgent(request, env, getPanel) {
   };
   if (path === "/agent/api/logout") return json({}, 200, { "set-cookie": "agent=; Path=/agent; Max-Age=0" });
   try {
+    if (path === "/agent/api/dash") return json(await dashboard(env, a, new URL(request.url).searchParams.get("range"), getPanel));
     if (path === "/agent/api/qr") {
       const name = new URL(request.url).searchParams.get("u");
       const own = await env.DB.prepare("SELECT * FROM agent_users WHERE username=? AND agent_id=?").bind(name, a.id).first();
@@ -213,6 +253,7 @@ export async function handleAgent(request, env, getPanel) {
         return json({});
       }
       if (b.action === "create") {
+        if (expired(a)) return json({ error: "مهلت پنل تموم شده؛ از ربات تمدیدش کن" }, 402);
         if (!(a.balance > 0)) return json({ error: "موجودی نداری" }, 402);
         if (!/^[a-zA-Z0-9]{3,16}$/.test(b.name || "") || !(gb > 0)) return json({ error: "اسم (انگلیسی ۳ تا ۱۶) و حجم رو درست بنویس" }, 400);
         const username = `${a.username}_${b.name}`;
@@ -245,7 +286,7 @@ export async function handleAgent(request, env, getPanel) {
         } else if (b.action === "note") {
           r = await mzReq(panel, "PUT", userPath(row.username), { note: String(b.note || "").slice(0, 100) });
         } else if (b.action === "toggle") {
-          if (row.off && !(a.balance > 0)) return json({ error: "موجودی نداری" }, 402);
+          if (row.off && (!(a.balance > 0) || expired(a))) return json({ error: "موجودی نداری" }, 402);
           r = await mzReq(panel, "PUT", userPath(row.username), { status: row.off ? "active" : "disabled" });
           if (r.ok) await env.DB.prepare("UPDATE agent_users SET off=? WHERE username=?").bind(row.off ? 0 : 2, row.username).run();
         } else if (b.action === "edit" && gb > 0) {
